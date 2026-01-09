@@ -1,0 +1,10 @@
+#check reference.txt
+list(MyList){
+    apple
+    banana
+    orange
+}
+list(fruits){
+    apple
+    banana
+}

@@ -1,0 +1,93 @@
+{
+  "name": "fuzzy-highlight",
+  "displayName": "Fuzzy Highlight",
+  "publisher": "local",
+  "description": "Highlight exact and partial matches of selected text.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/local/fuzzy-highlight"
+  },
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "fuzzy-highlight.checkReference",
+        "title": "Check Reference"
+      },
+      {
+        "command": "fuzzy-highlight.copyHint",
+        "title": "Copy Hint Info"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "fuzzy-highlight.copyHint",
+        "key": "alt+f1",
+        "mac": "opt+f1",
+        "when": "editorTextFocus && resourceFilename == 'reference.txt'"
+      }
+    ],
+    "configuration": {
+      "title": "Fuzzy Highlight",
+      "properties": {
+        "fuzzyHighlight.exactMatchColor": {
+          "type": "string",
+          "default": "rgba(255, 215, 0, 0.4)",
+          "description": "Background color for exact matches (Gold)."
+        },
+        "fuzzyHighlight.partialMatchColor": {
+          "type": "string",
+          "default": "rgba(100, 149, 237, 0.2)",
+          "description": "Background color for partial matches (CornflowerBlue)."
+        },
+        "fuzzyHighlight.ignoreCase": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ignore case when matching."
+        },
+        "fuzzyHighlight.minimumSelectionLength": {
+          "type": "number",
+          "default": 2,
+          "description": "Minimum length of selection to trigger highlight."
+        },
+        "fuzzyHighlight.ignoredStrings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Array of strings to ignore when comparing lines for duplicates."
+        },
+        "fuzzyHighlight.hintPosition": {
+          "type": "string",
+          "enum": [
+            "nextLine",
+            "right"
+          ],
+          "default": "nextLine",
+          "description": "Position of the hint information in reference.txt."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.75.0",
+    "@types/node": "16.x",
+    "typescript": "^4.9.0"
+  }
+}
