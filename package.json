@@ -19,7 +19,39 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "customEditors": [
+      {
+        "viewType": "fuzzy-highlight.inclusionEditor",
+        "displayName": "Inclusion Check Editor",
+        "selector": [
+          {
+            "filenamePattern": "*"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
+    "languages": [
+      {
+        "id": "reference-list",
+        "filenames": [
+          "reference.txt"
+        ],
+        "aliases": [
+          "Reference List"
+        ]
+      }
+    ],
+    "configurationDefaults": {
+      "[reference-list]": {
+        "editor.wordWrap": "on"
+      }
+    },
     "commands": [
+      {
+        "command": "fuzzy-highlight.openCustomEditor",
+        "title": "Open with Custom Editor"
+      },
       {
         "command": "fuzzy-highlight.checkReference",
         "title": "Check Reference"
@@ -36,6 +68,11 @@
       {
         "command": "fuzzy-highlight.markAsReference",
         "title": "Mark as reference.txt",
+        "category": "Fuzzy Highlight"
+      },
+      {
+        "command": "fuzzy-highlight.reloadHints",
+        "title": "Reload Hints",
         "category": "Fuzzy Highlight"
       }
     ],
@@ -59,6 +96,17 @@
           "command": "fuzzy-highlight.markAsReference",
           "group": "navigation",
           "when": "editorTextFocus"
+        },
+        {
+          "command": "fuzzy-highlight.reloadHints",
+          "group": "navigation",
+          "when": "editorTextFocus"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "fuzzy-highlight.openCustomEditor",
+          "group": "navigation"
         }
       ]
     },

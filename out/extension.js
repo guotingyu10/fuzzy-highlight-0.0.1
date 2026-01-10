@@ -39,6 +39,7 @@ function activate(context) {
     }));
     context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => {
         if (vscode.window.activeTextEditor && event.document === vscode.window.activeTextEditor.document) {
+            updateHintsOnEdit(event);
             triggerUpdateDuplicateLines(vscode.window.activeTextEditor);
             triggerUpdateDecorations(vscode.window.activeTextEditor);
         }
@@ -50,7 +51,8 @@ function activate(context) {
             triggerUpdateDuplicateLines(editor);
             triggerDependentUpdates(editor.document);
             const hints = documentHintMap.get(editor.document.uri.toString());
-            // if (hints) updateHintDecorations(editor, hints); // Deprecated
+            if (hints)
+                updateHintDecorations(editor, hints);
             if (editor.document.lineCount > 0) {
                 const firstLine = editor.document.lineAt(0).text.trim();
                 if (firstLine.startsWith('#check degree of inclusion ')) {
@@ -65,7 +67,8 @@ function activate(context) {
         triggerUpdateDuplicateLines(vscode.window.activeTextEditor);
         const editor = vscode.window.activeTextEditor;
         const hints = documentHintMap.get(editor.document.uri.toString());
-        // if (hints) updateHintDecorations(editor, hints); // Deprecated
+        if (hints)
+            updateHintDecorations(editor, hints);
         if (editor.document.lineCount > 0) {
             const firstLine = editor.document.lineAt(0).text.trim();
             if (firstLine.startsWith('#check degree of inclusion ')) {
@@ -124,6 +127,17 @@ function activate(context) {
         vscode.window.showInformationMessage(`Marked ${path.basename(editor.document.fileName)} as reference`);
         triggerUpdateAll();
     }));
+    context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.reloadHints', async () => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor)
+            return;
+        // Clear existing cache for this document to force re-computation
+        const cacheKey = editor.document.uri.toString();
+        resultCache.delete(cacheKey);
+        documentHintMap.delete(cacheKey);
+        vscode.window.showInformationMessage(`Reloading hints for ${path.basename(editor.document.fileName)}...`);
+        triggerUpdateAll();
+    }));
     context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.jumpToSource', async () => {
         const editor = vscode.window.activeTextEditor;
         if (!editor)
@@ -131,13 +145,18 @@ function activate(context) {
         // 1. If we are in the source file (with #check degree of inclusion)
         const docFirstLine = editor.document.lineAt(0).text.trim();
         if (docFirstLine.startsWith('#check degree of inclusion ')) {
-            if (lastJumpSource) {
-                const doc = await vscode.workspace.openTextDocument(lastJumpSource.uri);
-                const targetEditor = await vscode.window.showTextDocument(doc, lastJumpSource.viewColumn);
-                const pos = new vscode.Position(lastJumpSource.line, 0);
+            const jumpSource = jumpHistory.get(editor.document.uri.toString());
+            if (jumpSource) {
+                const doc = await vscode.workspace.openTextDocument(jumpSource.uri);
+                const targetEditor = await vscode.window.showTextDocument(doc, jumpSource.viewColumn);
+                const pos = new vscode.Position(jumpSource.line, 0);
                 targetEditor.selection = new vscode.Selection(pos, pos);
                 targetEditor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
-                lastJumpSource = undefined;
+                // We don't clear the history so we can toggle back and forth if needed, 
+                // but usually 'return' implies one-way. Let's keep it to support re-jumping.
+                // Or maybe the user wants to toggle?
+                // If we jump back to Reference, we might want to be able to jump to Source again.
+                // The Reference logic (block 2) handles finding the source.
                 return;
             }
         }
@@ -192,11 +211,11 @@ function activate(context) {
                                     continue;
                                 const lineClean = clean(line.text);
                                 if (lineClean === targetClean) {
-                                    lastJumpSource = {
+                                    jumpHistory.set(doc.uri.toString(), {
                                         uri: editor.document.uri,
                                         line: lineIdx,
                                         viewColumn: editor.viewColumn || vscode.ViewColumn.One
-                                    };
+                                    });
                                     const sourceEditor = await vscode.window.showTextDocument(doc);
                                     const pos = new vscode.Position(i, 0);
                                     sourceEditor.selection = new vscode.Selection(pos, pos);
@@ -213,8 +232,161 @@ function activate(context) {
     const codeLensProvider = new HintCodeLensProvider();
     globalCodeLensProvider = codeLensProvider;
     context.subscriptions.push(vscode.languages.registerCodeLensProvider({ scheme: 'file' }, codeLensProvider));
+    context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.openCustomEditor', async (uri) => {
+        if (!uri) {
+            const editor = vscode.window.activeTextEditor;
+            if (editor)
+                uri = editor.document.uri;
+            else
+                return;
+        }
+        await vscode.commands.executeCommand('vscode.openWith', uri, 'fuzzy-highlight.inclusionEditor');
+    }));
+    context.subscriptions.push(vscode.window.registerCustomEditorProvider('fuzzy-highlight.inclusionEditor', new InclusionCustomEditorProvider()));
 }
 exports.activate = activate;
+class InclusionCustomEditorProvider {
+    async resolveCustomTextEditor(document, webviewPanel, token) {
+        webviewPanel.webview.options = { enableScripts: true };
+        const updateWebview = async () => {
+            const currentDir = path.dirname(document.uri.fsPath);
+            let targetPath = path.join(currentDir, 'reference.txt');
+            if (markedReferenceUri)
+                targetPath = markedReferenceUri.fsPath;
+            let referenceDoc;
+            if (fs.existsSync(targetPath)) {
+                referenceDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(targetPath));
+            }
+            if (referenceDoc) {
+                const hints = await calculateInclusionHints(referenceDoc, document);
+                webviewPanel.webview.html = this.getHtmlForWebview(document, hints);
+            }
+            else {
+                webviewPanel.webview.html = `<html><body><p>Reference file not found (reference.txt or marked reference).</p></body></html>`;
+            }
+        };
+        const changeDocumentSubscription = vscode.workspace.onDidChangeTextDocument(e => {
+            if (e.document.uri.toString() === document.uri.toString()) {
+                updateWebview();
+            }
+        });
+        webviewPanel.onDidDispose(() => {
+            changeDocumentSubscription.dispose();
+        });
+        updateWebview();
+    }
+    getHtmlForWebview(document, hints) {
+        const lines = document.getText().split(/\r?\n/);
+        let htmlContent = '';
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const hint = hints.get(i) || '';
+            const hintHtml = hint ? `<div class="hint">${this.escapeHtml(hint)}</div>` : '<div class="hint-spacer"></div>';
+            htmlContent += `<div class="line-container">
+                <div class="code-line"><span class="line-number">${i + 1}</span><span class="text">${this.escapeHtml(line)}</span></div>
+                ${hintHtml}
+            </div>`;
+        }
+        return `<!DOCTYPE html>
+        <html lang="en">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <style>
+                body { font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); color: var(--vscode-editor-foreground); background-color: var(--vscode-editor-background); margin: 0; padding: 10px; }
+                .line-container { margin-bottom: 5px; }
+                .code-line { white-space: pre; display: flex; }
+                .line-number { color: var(--vscode-editorLineNumber-foreground); width: 40px; text-align: right; margin-right: 15px; user-select: none; }
+                .hint { color: var(--vscode-editorCodeLens-foreground); font-style: italic; margin-left: 55px; margin-top: 2px; }
+                .hint-spacer { height: 0; }
+            </style>
+        </head>
+        <body>
+            ${htmlContent}
+        </body>
+        </html>`;
+    }
+    escapeHtml(text) {
+        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+    }
+}
+async function calculateInclusionHints(referenceDoc, targetDoc) {
+    const hints = new Map();
+    if (!pythonService)
+        return hints;
+    const config = vscode.workspace.getConfiguration('fuzzyHighlight');
+    const ignoredStrings = config.get('ignoredStrings') || [];
+    const clean = (s) => {
+        let res = s;
+        for (const ignored of ignoredStrings)
+            res = res.split(ignored).join('');
+        return res;
+    };
+    const lists = parseLists(referenceDoc.getText(), ignoredStrings);
+    if (lists.length === 0)
+        return hints;
+    const listItems = [];
+    const allTexts = [];
+    lists.forEach(list => {
+        list.items.forEach(item => {
+            const c = clean(item.text);
+            listItems.push({ listName: list.name, text: item.text, cleanText: c });
+            allTexts.push(c);
+        });
+    });
+    const targetContent = targetDoc.getText();
+    const refLines = targetContent.split(/\r?\n/);
+    const refLineData = [];
+    refLines.forEach((line, idx) => {
+        const c = clean(line);
+        if (c.trim().length > 0) {
+            refLineData.push({ index: idx, text: line, cleanText: c });
+            allTexts.push(c);
+        }
+    });
+    if (allTexts.length === 0)
+        return hints;
+    let segments;
+    try {
+        segments = await pythonService.segment(allTexts);
+    }
+    catch (e) {
+        console.error(e);
+        return hints;
+    }
+    const listSegments = segments.slice(0, listItems.length);
+    const refSegments = segments.slice(listItems.length);
+    for (let i = 0; i < refLineData.length; i++) {
+        const refItem = refLineData[i];
+        const refTokens = refSegments[i];
+        let bestMatch = { index: -1, inclusion: -1, contentLen: -1 };
+        for (let j = 0; j < listItems.length; j++) {
+            const listTokens = listSegments[j];
+            const listTokensSet = new Set(listTokens);
+            let currentFound = 0;
+            for (const t of refTokens)
+                if (listTokensSet.has(t))
+                    currentFound++;
+            const inclusion = refTokens.length > 0 ? (currentFound / refTokens.length) : 0;
+            const contentLen = listItems[j].text.length;
+            if (inclusion > bestMatch.inclusion) {
+                bestMatch = { index: j, inclusion, contentLen };
+            }
+            else if (inclusion === bestMatch.inclusion) {
+                if (contentLen > bestMatch.contentLen)
+                    bestMatch = { index: j, inclusion, contentLen };
+            }
+        }
+        if (bestMatch.index !== -1) {
+            const bestList = listItems[bestMatch.index];
+            const percent = Math.round(bestMatch.inclusion * 100);
+            const hint = `->include(${percent}%)${bestList.listName}:${bestList.text}`;
+            hints.set(refItem.index, hint);
+        }
+    }
+    return hints;
+}
+let jumpHistory = new Map();
 let globalCodeLensProvider;
 let pythonService;
 let markedReferenceUri;
@@ -234,22 +406,7 @@ class HintCodeLensProvider {
         this._onDidChangeCodeLenses.fire();
     }
     provideCodeLenses(document, token) {
-        const hints = documentHintMap.get(document.uri.toString());
-        if (!hints)
-            return [];
-        const config = vscode.workspace.getConfiguration('fuzzyHighlight');
-        const hintPosition = config.get('hintPosition') || 'nextLine';
-        if (hintPosition !== 'nextLine')
-            return [];
-        const codeLenses = [];
-        for (const [lineIdx, hintText] of hints) {
-            if (lineIdx + 1 < document.lineCount) {
-                const range = new vscode.Range(lineIdx + 1, 0, lineIdx + 1, 0);
-                const cmd = { title: hintText, command: '', tooltip: 'Hint Information' };
-                codeLenses.push(new vscode.CodeLens(range, cmd));
-            }
-        }
-        return codeLenses;
+        return []; // Disabled in favor of Decorations
     }
 }
 function triggerDependentUpdates(changedDocument) {
@@ -355,13 +512,103 @@ function updateDecorations() {
         borderRadius: '0px'
     });
     hintDecorationType = vscode.window.createTextEditorDecorationType({
-        isWholeLine: false
+        isWholeLine: true,
     });
 }
 function updateHintDecorations(editor, hints) {
-    // Deprecated in favor of CodeLens for nextLine display
-    if (hintDecorationType)
-        editor.setDecorations(hintDecorationType, []);
+    const decorations = [];
+    for (const [lineIdx, hintText] of hints) {
+        if (lineIdx >= editor.document.lineCount)
+            continue;
+        const range = new vscode.Range(lineIdx, 0, lineIdx, editor.document.lineAt(lineIdx).text.length);
+        const decoration = {
+            range: range,
+            renderOptions: {
+                after: {
+                    contentText: hintText,
+                    color: new vscode.ThemeColor('editorCodeLens.foreground'),
+                    fontStyle: 'italic',
+                    // Use absolute positioning to place the hint in the space created by lineHeight
+                    // Use display: block to force a line break in the rendering layer (requires wordWrap: on)
+                    textDecoration: 'none; display: block; opacity: 0.8; margin-left: 0;'
+                }
+            }
+        };
+        decorations.push(decoration);
+    }
+    editor.setDecorations(hintDecorationType, decorations);
+}
+function updateHintsOnEdit(event) {
+    const uri = event.document.uri.toString();
+    const hints = documentHintMap.get(uri);
+    if (!hints)
+        return;
+    // We need to process changes from bottom to top to avoid index shifting issues,
+    // but VS Code usually provides sorted changes? 
+    // Actually, if we have multiple cursors, we might have multiple changes.
+    // Let's create a new map.
+    // Sort changes by start position descending to handle multiple edits correctly
+    const sortedChanges = [...event.contentChanges].sort((a, b) => b.range.start.line - a.range.start.line);
+    for (const change of sortedChanges) {
+        const startLine = change.range.start.line;
+        const endLine = change.range.end.line;
+        const linesRemoved = endLine - startLine;
+        const linesAdded = (change.text.match(/\n/g) || []).length;
+        const delta = linesAdded - linesRemoved;
+        if (delta === 0)
+            continue;
+        const newHints = new Map();
+        // For each hint, adjust its line index
+        for (const [lineIdx, hintText] of hints) {
+            if (lineIdx < startLine) {
+                // Lines before the change are unaffected
+                newHints.set(lineIdx, hintText);
+            }
+            else if (lineIdx > endLine) {
+                // Lines after the change are shifted
+                newHints.set(lineIdx + delta, hintText);
+            }
+            else {
+                // Lines within the change range
+                // If the line is being modified/deleted, we might want to keep the hint 
+                // if it's just an insertion (Enter key), or drop it if deleted.
+                // Case: Enter pressed at end of line (startLine == endLine, linesAdded = 1)
+                // The content at startLine stays at startLine.
+                // The hint for startLine should stay at startLine.
+                if (linesRemoved === 0 && linesAdded > 0) {
+                    if (change.range.start.character === 0) {
+                        // Insert at start: content moves down -> hint moves down
+                        newHints.set(lineIdx + delta, hintText);
+                    }
+                    else {
+                        // Insert elsewhere: content stays -> hint stays
+                        newHints.set(lineIdx, hintText);
+                    }
+                }
+                // Case: Deletion
+                // If content is deleted, hint is probably invalid.
+            }
+        }
+        // Update the map for the next iteration (if multiple changes)
+        // Note: For multiple changes, this naive approach might be slow or incorrect if changes overlap logic.
+        // But usually changes are distinct. 
+        // With sorted descending, we process bottom changes first, so indices of top changes don't affect bottom logic?
+        // Wait. If we shift lines below, and then process a change above, the indices above are fine.
+        // But the indices below (which we just shifted) might be affected?
+        // No, if we process bottom-up, the changes at bottom don't affect line numbers above.
+        // So when we process top change, we shift everything below it.
+        // This includes the already-shifted bottom lines.
+        // So we need to update 'hints' in place or effectively chain them.
+        // To be safe and simple: process changes one by one on the map.
+        hints.clear();
+        for (const [k, v] of newHints)
+            hints.set(k, v);
+    }
+    if (globalCodeLensProvider)
+        globalCodeLensProvider.refresh();
+    const editor = vscode.window.visibleTextEditors.find(e => e.document.uri.toString() === uri);
+    if (editor)
+        updateHintDecorations(editor, hints);
 }
 function triggerUpdateDecorations(editor) {
     if (updateTimeout)
@@ -693,7 +940,7 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
             globalCodeLensProvider?.refresh();
             const targetEditor = vscode.window.visibleTextEditors.find(e => e.document === targetDoc);
             if (targetEditor) {
-                // updateHintDecorations(targetEditor, cachedResult.hints); // Deprecated
+                updateHintDecorations(targetEditor, cachedResult.hints);
                 targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, cachedResult.refFoundHeadDecorations);
                 targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, cachedResult.refFoundTailDecorations);
                 targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, cachedResult.refMissingHeadDecorations);
@@ -829,7 +1076,7 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
         globalCodeLensProvider?.refresh();
         const targetEditor = vscode.window.visibleTextEditors.find(e => e.document === targetDoc);
         if (targetEditor) {
-            // updateHintDecorations(targetEditor, hints); // Deprecated
+            updateHintDecorations(targetEditor, hints);
             targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, refFoundHeadDecorations);
             targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, refFoundTailDecorations);
             targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, refMissingHeadDecorations);

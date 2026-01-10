@@ -56,4 +56,7 @@ list(教师职业道德.三的行为体现了关爱学生){
 
 使用ctrl+pageup从#check degree of inclusion reference.txt 切换到reference.txt的效果几乎没有延迟;但从reference.txt切换到#check degree of inclusion reference.txt需要时间加载分词效果;使用ctrl+pageup切换到reference.txt的逻辑实现在reference.txt alt+enter切换到#check degree of inclusion reference.txt实现几乎没有分词加载延迟的效果
 
+在每一行下面的提示信息按下enter键会被带到下一行再回到原来的位置;将提示信息与每行绑定,确保不会因为enter键改变位置;在只有换行符或空格的行的下面不提示信息,确保在有提示信息的行不会因为enter键将提示信息带到enter创建的行;
 
+
+修改提示信息加载逻辑;先在每一个有内容的行(只有换行符号空格或忽略的符号为没有内容的行)的下面创建一个空间;用于展示提示信息;再在有内容行的下面加载分词效果,和提示信息;
