@@ -59,16 +59,27 @@ function activate(context) {
         if (!editor)
             return;
         const selections = editor.selections;
-        const hints = documentRawHintMap.get(editor.document.uri.toString());
+        let hints = documentHintMap.get(editor.document.uri.toString());
+        if (!hints)
+            hints = documentRawHintMap.get(editor.document.uri.toString());
         if (!hints)
             return;
         const chunks = [];
+        const processHint = (text) => {
+            if (text.startsWith('->include')) {
+                const match = text.match(/^->include\(\d+%\)\s*.*?:(.*)$/);
+                if (match)
+                    return match[1];
+            }
+            return text;
+        };
         if (selections.length === 1 && selections[0].isEmpty) {
             const lineIdx = selections[0].active.line;
             if (hints.has(lineIdx)) {
                 const hintText = hints.get(lineIdx);
-                await vscode.env.clipboard.writeText(hintText);
-                vscode.window.setStatusBarMessage(`Copied hint: ${hintText}`, 3000);
+                const textToCopy = processHint(hintText);
+                await vscode.env.clipboard.writeText(textToCopy);
+                vscode.window.setStatusBarMessage(`Copied: ${textToCopy.substring(0, 50)}${textToCopy.length > 50 ? '...' : ''}`, 3000);
                 return;
             }
         }
@@ -77,7 +88,7 @@ function activate(context) {
             const end = selection.end.line;
             for (let i = start; i <= end; i++) {
                 if (hints.has(i))
-                    chunks.push(hints.get(i));
+                    chunks.push(processHint(hints.get(i)));
             }
         }
         if (chunks.length > 0) {
@@ -188,7 +199,7 @@ function updateDecorations() {
     checkedModeLikeDecorationType = vscode.window.createTextEditorDecorationType({});
     referenceModeBackDecorationType = vscode.window.createTextEditorDecorationType({ after: { color: new vscode.ThemeColor('editorCodeLens.foreground'), margin: '0 0 0 3em', fontStyle: 'italic' } });
     inclusionListTokenHeadDecorationType = vscode.window.createTextEditorDecorationType({
-        textDecoration: 'none; background-image: radial-gradient(circle, rgba(173, 216, 230, 1) 3px, transparent 3px); background-size: 100% 8px; background-repeat: no-repeat; background-position: center bottom -4px;'
+        textDecoration: 'none; background-image: radial-gradient(circle, rgba(0, 0, 255, 1) 3px, transparent 3px); background-size: 100% 8px; background-repeat: no-repeat; background-position: center bottom -4px;'
     });
     inclusionListTokenTailDecorationType = vscode.window.createTextEditorDecorationType({
         borderWidth: '0 0 1px 0',
@@ -206,12 +217,12 @@ function updateDecorations() {
         borderRadius: '0px'
     });
     inclusionRefTokenMissingHeadDecorationType = vscode.window.createTextEditorDecorationType({
-        textDecoration: 'none; background-image: radial-gradient(circle, rgba(255, 182, 193, 1) 3px, transparent 3px); background-size: 100% 8px; background-repeat: no-repeat; background-position: center bottom -4px;'
+        textDecoration: 'none; background-image: radial-gradient(circle, rgba(255, 0, 38, 1) 3px, transparent 3px); background-size: 100% 8px; background-repeat: no-repeat; background-position: center bottom -4px;'
     });
     inclusionRefTokenMissingTailDecorationType = vscode.window.createTextEditorDecorationType({
         borderWidth: '0 0 1px 0',
         borderStyle: 'solid',
-        borderColor: 'rgba(255, 182, 193, 1)',
+        borderColor: 'rgba(255, 0, 38, 1)',
         borderRadius: '0px'
     });
 }
