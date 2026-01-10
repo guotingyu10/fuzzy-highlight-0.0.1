@@ -51,8 +51,9 @@ list(教师职业道德.三的行为体现了关爱学生){
 有多少词被包含/全部词=包含度;
 
 
+添加功能:
+在reference.txt中在某行时按下alt+enter可以跳转到list中包含度最高的的行,在次按下alt+enter可以跳转回来;
 
-
-
+使用ctrl+pageup从#check degree of inclusion reference.txt 切换到reference.txt的效果几乎没有延迟;但从reference.txt切换到#check degree of inclusion reference.txt需要时间加载分词效果;使用ctrl+pageup切换到reference.txt的逻辑实现在reference.txt alt+enter切换到#check degree of inclusion reference.txt实现几乎没有分词加载延迟的效果
 
 

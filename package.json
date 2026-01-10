@@ -27,6 +27,16 @@
       {
         "command": "fuzzy-highlight.copyHint",
         "title": "Copy Hint Info"
+      },
+      {
+        "command": "fuzzy-highlight.jumpToSource",
+        "title": "Jump to Source List",
+        "category": "Fuzzy Highlight"
+      },
+      {
+        "command": "fuzzy-highlight.markAsReference",
+        "title": "Mark as reference.txt",
+        "category": "Fuzzy Highlight"
       }
     ],
     "keybindings": [
@@ -35,8 +45,23 @@
         "key": "alt+f1",
         "mac": "opt+f1",
         "when": "editorTextFocus && resourceFilename == 'reference.txt'"
+      },
+      {
+        "command": "fuzzy-highlight.jumpToSource",
+        "key": "alt+enter",
+        "mac": "opt+enter",
+        "when": "editorTextFocus"
       }
     ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "fuzzy-highlight.markAsReference",
+          "group": "navigation",
+          "when": "editorTextFocus"
+        }
+      ]
+    },
     "configuration": {
       "title": "Fuzzy Highlight",
       "properties": {

@@ -13,6 +13,7 @@ let listModeLikeDecorationType;
 let checkedModeSameDecorationType;
 let checkedModeLikeDecorationType;
 let referenceModeBackDecorationType;
+let hintDecorationType;
 let inclusionListTokenHeadDecorationType;
 let inclusionListTokenTailDecorationType;
 let inclusionRefTokenFoundHeadDecorationType;
@@ -48,11 +49,30 @@ function activate(context) {
             triggerUpdateDecorations(editor);
             triggerUpdateDuplicateLines(editor);
             triggerDependentUpdates(editor.document);
+            const hints = documentHintMap.get(editor.document.uri.toString());
+            // if (hints) updateHintDecorations(editor, hints); // Deprecated
+            if (editor.document.lineCount > 0) {
+                const firstLine = editor.document.lineAt(0).text.trim();
+                if (firstLine.startsWith('#check degree of inclusion ')) {
+                    const targetFilename = firstLine.substring('#check degree of inclusion '.length).trim();
+                    updateInclusionCheck(editor, targetFilename);
+                }
+            }
         }
     }));
     if (vscode.window.activeTextEditor) {
         triggerUpdateDecorations(vscode.window.activeTextEditor);
         triggerUpdateDuplicateLines(vscode.window.activeTextEditor);
+        const editor = vscode.window.activeTextEditor;
+        const hints = documentHintMap.get(editor.document.uri.toString());
+        // if (hints) updateHintDecorations(editor, hints); // Deprecated
+        if (editor.document.lineCount > 0) {
+            const firstLine = editor.document.lineAt(0).text.trim();
+            if (firstLine.startsWith('#check degree of inclusion ')) {
+                const targetFilename = firstLine.substring('#check degree of inclusion '.length).trim();
+                updateInclusionCheck(editor, targetFilename);
+            }
+        }
     }
     context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.copyHint', async () => {
         const editor = vscode.window.activeTextEditor;
@@ -96,6 +116,100 @@ function activate(context) {
             vscode.window.setStatusBarMessage(`Copied ${chunks.length} hints`, 3000);
         }
     }));
+    context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.markAsReference', async () => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor)
+            return;
+        markedReferenceUri = editor.document.uri;
+        vscode.window.showInformationMessage(`Marked ${path.basename(editor.document.fileName)} as reference`);
+        triggerUpdateAll();
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.jumpToSource', async () => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor)
+            return;
+        // 1. If we are in the source file (with #check degree of inclusion)
+        const docFirstLine = editor.document.lineAt(0).text.trim();
+        if (docFirstLine.startsWith('#check degree of inclusion ')) {
+            if (lastJumpSource) {
+                const doc = await vscode.workspace.openTextDocument(lastJumpSource.uri);
+                const targetEditor = await vscode.window.showTextDocument(doc, lastJumpSource.viewColumn);
+                const pos = new vscode.Position(lastJumpSource.line, 0);
+                targetEditor.selection = new vscode.Selection(pos, pos);
+                targetEditor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+                lastJumpSource = undefined;
+                return;
+            }
+        }
+        // 2. If we are in reference.txt (or marked reference)
+        let hints = documentHintMap.get(editor.document.uri.toString());
+        if (!hints)
+            hints = documentRawHintMap.get(editor.document.uri.toString());
+        if (!hints)
+            return;
+        const lineIdx = editor.selection.active.line;
+        if (hints.has(lineIdx)) {
+            const hintText = hints.get(lineIdx);
+            if (hintText.startsWith('->include')) {
+                const match = hintText.match(/^->include\(\d+%\)\s*(.*?):(.*)$/);
+                if (match) {
+                    const listName = match[1];
+                    const content = match[2];
+                    // Find the source file that generated this hint
+                    const documents = vscode.workspace.textDocuments;
+                    for (const doc of documents) {
+                        if (doc.lineCount === 0)
+                            continue;
+                        const firstLine = doc.lineAt(0).text.trim();
+                        if (firstLine.startsWith('#check degree of inclusion ')) {
+                            // Logic update: if marked reference is active, check if doc is in same dir
+                            if (markedReferenceUri) {
+                                if (path.dirname(doc.uri.fsPath) !== path.dirname(markedReferenceUri.fsPath))
+                                    continue;
+                                // Found potential source in same dir
+                            }
+                            else {
+                                const targetFilename = firstLine.substring('#check degree of inclusion '.length).trim();
+                                const currentDir = path.dirname(doc.uri.fsPath);
+                                const targetPath = path.join(currentDir, targetFilename);
+                                const relative = path.relative(targetPath, editor.document.uri.fsPath);
+                                if (relative !== '' && relative !== '.' && relative.toLowerCase() !== '' && relative.toLowerCase() !== '.')
+                                    continue;
+                            }
+                            // Check content match
+                            const config = vscode.workspace.getConfiguration('fuzzyHighlight');
+                            const ignoredStrings = config.get('ignoredStrings') || [];
+                            const clean = (s) => {
+                                let res = s;
+                                for (const ignored of ignoredStrings)
+                                    res = res.split(ignored).join('');
+                                return res.replace(/\s/g, '');
+                            };
+                            const targetClean = clean(content);
+                            for (let i = 0; i < doc.lineCount; i++) {
+                                const line = doc.lineAt(i);
+                                if (line.text.includes(HINT_MARKER) || line.text.trim().startsWith(INFO_PREFIX.trim()))
+                                    continue;
+                                const lineClean = clean(line.text);
+                                if (lineClean === targetClean) {
+                                    lastJumpSource = {
+                                        uri: editor.document.uri,
+                                        line: lineIdx,
+                                        viewColumn: editor.viewColumn || vscode.ViewColumn.One
+                                    };
+                                    const sourceEditor = await vscode.window.showTextDocument(doc);
+                                    const pos = new vscode.Position(i, 0);
+                                    sourceEditor.selection = new vscode.Selection(pos, pos);
+                                    sourceEditor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }));
     const codeLensProvider = new HintCodeLensProvider();
     globalCodeLensProvider = codeLensProvider;
     context.subscriptions.push(vscode.languages.registerCodeLensProvider({ scheme: 'file' }, codeLensProvider));
@@ -103,6 +217,14 @@ function activate(context) {
 exports.activate = activate;
 let globalCodeLensProvider;
 let pythonService;
+let markedReferenceUri;
+function triggerUpdateAll() {
+    if (vscode.window.activeTextEditor) {
+        triggerUpdateDuplicateLines(vscode.window.activeTextEditor);
+        triggerUpdateDecorations(vscode.window.activeTextEditor);
+    }
+    vscode.workspace.textDocuments.forEach(doc => triggerDependentUpdates(doc));
+}
 class HintCodeLensProvider {
     constructor() {
         this._onDidChangeCodeLenses = new vscode.EventEmitter();
@@ -139,12 +261,19 @@ function triggerDependentUpdates(changedDocument) {
             continue;
         const firstLine = doc.lineAt(0).text.trim();
         if (firstLine.startsWith('#check degree of inclusion ')) {
-            const targetFilename = firstLine.substring('#check degree of inclusion '.length).trim();
-            const currentDir = path.dirname(doc.uri.fsPath);
-            const targetPath = path.join(currentDir, targetFilename);
-            const relative = path.relative(targetPath, changedDocument.uri.fsPath);
-            if (relative === '' || relative === '.' || relative.toLowerCase() === '' || relative.toLowerCase() === '.') {
-                updateInclusionCheck(doc, targetFilename);
+            if (markedReferenceUri) {
+                if (path.dirname(doc.uri.fsPath) === path.dirname(markedReferenceUri.fsPath)) {
+                    updateInclusionCheck(doc, '', markedReferenceUri);
+                }
+            }
+            else {
+                const targetFilename = firstLine.substring('#check degree of inclusion '.length).trim();
+                const currentDir = path.dirname(doc.uri.fsPath);
+                const targetPath = path.join(currentDir, targetFilename);
+                const relative = path.relative(targetPath, changedDocument.uri.fsPath);
+                if (relative === '' || relative === '.' || relative.toLowerCase() === '' || relative.toLowerCase() === '.') {
+                    updateInclusionCheck(doc, targetFilename);
+                }
             }
         }
         else if (firstLine.startsWith('#check ')) {
@@ -204,7 +333,7 @@ function updateDecorations() {
     inclusionListTokenTailDecorationType = vscode.window.createTextEditorDecorationType({
         borderWidth: '0 0 1px 0',
         borderStyle: 'solid',
-        borderColor: 'rgba(173, 216, 230, 1)',
+        borderColor: 'rgba(0, 0, 255, 1)',
         borderRadius: '0px'
     });
     inclusionRefTokenFoundHeadDecorationType = vscode.window.createTextEditorDecorationType({
@@ -225,6 +354,14 @@ function updateDecorations() {
         borderColor: 'rgba(255, 0, 38, 1)',
         borderRadius: '0px'
     });
+    hintDecorationType = vscode.window.createTextEditorDecorationType({
+        isWholeLine: false
+    });
+}
+function updateHintDecorations(editor, hints) {
+    // Deprecated in favor of CodeLens for nextLine display
+    if (hintDecorationType)
+        editor.setDecorations(hintDecorationType, []);
 }
 function triggerUpdateDecorations(editor) {
     if (updateTimeout)
@@ -260,6 +397,8 @@ function clearDecorations(editor) {
         editor.setDecorations(inclusionListTokenHeadDecorationType, []);
     if (inclusionListTokenTailDecorationType)
         editor.setDecorations(inclusionListTokenTailDecorationType, []);
+    if (hintDecorationType)
+        editor.setDecorations(hintDecorationType, []);
     if (inclusionRefTokenFoundHeadDecorationType)
         editor.setDecorations(inclusionRefTokenFoundHeadDecorationType, []);
     if (inclusionRefTokenFoundTailDecorationType)
@@ -367,6 +506,8 @@ const HINT_MARKER = '\u200B';
 const INFO_PREFIX = '->';
 const documentHintMap = new Map();
 const documentRawHintMap = new Map();
+let lastJumpSource;
+const resultCache = new Map();
 function parseLists(text, ignoredStrings) {
     const lists = [];
     const listRegex = /list\s*\((.*?)\)\s*\{/g;
@@ -484,7 +625,7 @@ async function updateCheckModeDecorations(sourceDocOrEditor, targetFilename) {
         console.error('Error updating check mode decorations:', error);
     }
 }
-async function updateInclusionCheck(sourceDocOrEditor, targetFilename) {
+async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedReferenceUri) {
     if (!pythonService)
         return;
     const document = 'document' in sourceDocOrEditor ? sourceDocOrEditor.document : sourceDocOrEditor;
@@ -495,7 +636,13 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename) {
     if (lists.length === 0)
         return;
     const currentDir = path.dirname(document.uri.fsPath);
-    const targetPath = path.join(currentDir, targetFilename);
+    let targetPath;
+    if (forcedReferenceUri) {
+        targetPath = forcedReferenceUri.fsPath;
+    }
+    else {
+        targetPath = path.join(currentDir, targetFilename);
+    }
     let targetDoc = vscode.workspace.textDocuments.find(d => {
         const relative = path.relative(targetPath, d.uri.fsPath);
         return relative === '' || relative === '.' || relative.toLowerCase() === '' || relative.toLowerCase() === '.';
@@ -533,6 +680,28 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename) {
     });
     if (allTexts.length === 0)
         return;
+    const allTextsHash = JSON.stringify(allTexts);
+    const cacheKey = document.uri.toString();
+    const cachedResult = resultCache.get(cacheKey);
+    if (cachedResult && cachedResult.hash === allTextsHash) {
+        if (editor) {
+            editor.setDecorations(inclusionListTokenHeadDecorationType, cachedResult.listHeadDecorations);
+            editor.setDecorations(inclusionListTokenTailDecorationType, cachedResult.listTailDecorations);
+        }
+        if (targetDoc) {
+            documentHintMap.set(targetDoc.uri.toString(), cachedResult.hints);
+            globalCodeLensProvider?.refresh();
+            const targetEditor = vscode.window.visibleTextEditors.find(e => e.document === targetDoc);
+            if (targetEditor) {
+                // updateHintDecorations(targetEditor, cachedResult.hints); // Deprecated
+                targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, cachedResult.refFoundHeadDecorations);
+                targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, cachedResult.refFoundTailDecorations);
+                targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, cachedResult.refMissingHeadDecorations);
+                targetEditor.setDecorations(inclusionRefTokenMissingTailDecorationType, cachedResult.refMissingTailDecorations);
+            }
+        }
+        return;
+    }
     let segments;
     try {
         segments = await pythonService.segment(allTexts);
@@ -586,10 +755,7 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename) {
             }
         }
     }
-    if (editor) {
-        editor.setDecorations(inclusionListTokenHeadDecorationType, listHeadDecorations);
-        editor.setDecorations(inclusionListTokenTailDecorationType, listTailDecorations);
-    }
+    // Defer setting list decorations until cache save
     for (let i = 0; i < refLineData.length; i++) {
         const refItem = refLineData[i];
         const refTokens = refSegments[i];
@@ -614,7 +780,7 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename) {
         if (bestMatch.index !== -1) {
             const bestList = listItems[bestMatch.index];
             const percent = Math.round(bestMatch.inclusion * 100);
-            const hint = `->include(${percent}%) ${bestList.listName}:${bestList.text}`;
+            const hint = `->include(${percent}%)${bestList.listName}:${bestList.text}`;
             hints.set(refItem.index, hint);
             const bestListTokensSet = new Set(listSegments[bestMatch.index]);
             let currentPos = 0;
@@ -644,11 +810,26 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename) {
             }
         }
     }
+    resultCache.set(cacheKey, {
+        hash: allTextsHash,
+        listHeadDecorations,
+        listTailDecorations,
+        refFoundHeadDecorations,
+        refFoundTailDecorations,
+        refMissingHeadDecorations,
+        refMissingTailDecorations,
+        hints
+    });
+    if (editor) {
+        editor.setDecorations(inclusionListTokenHeadDecorationType, listHeadDecorations);
+        editor.setDecorations(inclusionListTokenTailDecorationType, listTailDecorations);
+    }
     if (targetDoc) {
         documentHintMap.set(targetDoc.uri.toString(), hints);
         globalCodeLensProvider?.refresh();
         const targetEditor = vscode.window.visibleTextEditors.find(e => e.document === targetDoc);
         if (targetEditor) {
+            // updateHintDecorations(targetEditor, hints); // Deprecated
             targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, refFoundHeadDecorations);
             targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, refFoundTailDecorations);
             targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, refMissingHeadDecorations);
