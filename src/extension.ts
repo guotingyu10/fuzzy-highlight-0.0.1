@@ -22,6 +22,7 @@ let inclusionRefTokenFoundHeadDecorationType: vscode.TextEditorDecorationType;
 let inclusionRefTokenFoundTailDecorationType: vscode.TextEditorDecorationType;
 let inclusionRefTokenMissingHeadDecorationType: vscode.TextEditorDecorationType;
 let inclusionRefTokenMissingTailDecorationType: vscode.TextEditorDecorationType;
+let inclusionSingleCharDecorationType: vscode.TextEditorDecorationType;
 
 let updateTimeout: NodeJS.Timeout | undefined;
 let duplicateCheckTimeout: NodeJS.Timeout | undefined;
@@ -390,10 +391,20 @@ async function calculateInclusionHints(referenceDoc: vscode.TextDocument, target
         for (let j = 0; j < listItems.length; j++) {
             const listTokens = listSegments[j];
             const listTokensSet = new Set(listTokens);
-            let currentFound = 0;
-            for (const t of refTokens) if (listTokensSet.has(t)) currentFound++;
             
-            const inclusion = refTokens.length > 0 ? (currentFound / refTokens.length) : 0;
+            let blueWeight = 0;
+            let totalWeight = 0;
+
+            for (const t of refTokens) {
+                if (t.length < 2) continue;
+                const weight = t.length;
+                totalWeight += weight;
+                if (listTokensSet.has(t)) {
+                    blueWeight += weight;
+                }
+            }
+            
+            const inclusion = totalWeight > 0 ? (blueWeight / totalWeight) : 0;
             const contentLen = listItems[j].text.length;
             
             if (inclusion > bestMatch.inclusion) {
@@ -551,7 +562,7 @@ async function updateReferenceLineInclusion(sourceDoc: vscode.TextDocument, targ
     } catch (e) { console.error(e); return; }
     
     const hints = documentHintMap.get(targetDoc.uri.toString()) || new Map<number, string>();
-    const newDecorationsMap = new Map<number, {head: vscode.Range[], tail: vscode.Range[], missingHead: vscode.Range[], missingTail: vscode.Range[]}>();
+    const newDecorationsMap = new Map<number, {head: vscode.Range[], tail: vscode.Range[], missingHead: vscode.Range[], missingTail: vscode.Range[], singleChar: vscode.Range[]}>();
 
     for(let k=0; k<linesToUpdate.length; k++) {
         const lineIdx = linesToUpdate[k];
@@ -562,10 +573,20 @@ async function updateReferenceLineInclusion(sourceDoc: vscode.TextDocument, targ
         for (let j = 0; j < cache.listItems.length; j++) {
             const listTokens = cache.listSegments[j];
             const listTokensSet = new Set(listTokens);
-            let currentFound = 0;
-            for (const t of refTokens) if (listTokensSet.has(t)) currentFound++;
             
-            const inclusion = refTokens.length > 0 ? (currentFound / refTokens.length) : 0;
+            let blueWeight = 0;
+            let totalWeight = 0;
+
+            for (const t of refTokens) {
+                if (t.length < 2) continue;
+                const weight = t.length;
+                totalWeight += weight;
+                if (listTokensSet.has(t)) {
+                    blueWeight += weight;
+                }
+            }
+            
+            const inclusion = totalWeight > 0 ? (blueWeight / totalWeight) : 0;
             const contentLen = cache.listItems[j].text.length;
             
              if (inclusion > bestMatch.inclusion) {
@@ -587,29 +608,34 @@ async function updateReferenceLineInclusion(sourceDoc: vscode.TextDocument, targ
             const tailRanges: vscode.Range[] = [];
             const missingHeadRanges: vscode.Range[] = [];
             const missingTailRanges: vscode.Range[] = [];
+            const singleCharRanges: vscode.Range[] = [];
             
             for (const token of refTokens) {
                 const idx = lineText.indexOf(token, currentPos);
                 if (idx !== -1) {
-                    const headRange = new vscode.Range(lineIdx, idx, lineIdx, idx + 1);
-                    let tailRange: vscode.Range | null = null;
-                    if (token.length > 1) {
-                        tailRange = new vscode.Range(lineIdx, idx + 1, lineIdx, idx + token.length);
-                    }
-                    if (bestListTokensSet.has(token)) {
-                        headRanges.push(headRange);
-                        if (tailRange) tailRanges.push(tailRange);
+                    if (token.length === 1) {
+                        singleCharRanges.push(new vscode.Range(lineIdx, idx, lineIdx, idx + 1));
                     } else {
-                        missingHeadRanges.push(headRange);
-                        if (tailRange) missingTailRanges.push(tailRange);
+                        const headRange = new vscode.Range(lineIdx, idx, lineIdx, idx + 1);
+                        let tailRange: vscode.Range | null = null;
+                        if (token.length > 1) {
+                            tailRange = new vscode.Range(lineIdx, idx + 1, lineIdx, idx + token.length);
+                        }
+                        if (bestListTokensSet.has(token)) {
+                            headRanges.push(headRange);
+                            if (tailRange) tailRanges.push(tailRange);
+                        } else {
+                            missingHeadRanges.push(headRange);
+                            if (tailRange) missingTailRanges.push(tailRange);
+                        }
                     }
                     currentPos = idx + token.length;
                 }
             }
-            newDecorationsMap.set(lineIdx, {head: headRanges, tail: tailRanges, missingHead: missingHeadRanges, missingTail: missingTailRanges});
+            newDecorationsMap.set(lineIdx, {head: headRanges, tail: tailRanges, missingHead: missingHeadRanges, missingTail: missingTailRanges, singleChar: singleCharRanges});
         } else {
             hints.delete(lineIdx);
-            newDecorationsMap.set(lineIdx, {head: [], tail: [], missingHead: [], missingTail: []});
+            newDecorationsMap.set(lineIdx, {head: [], tail: [], missingHead: [], missingTail: [], singleChar: []});
         }
     }
     
@@ -626,6 +652,7 @@ async function updateReferenceLineInclusion(sourceDoc: vscode.TextDocument, targ
             cachedResult.refFoundTailDecorations = filter(cachedResult.refFoundTailDecorations);
             cachedResult.refMissingHeadDecorations = filter(cachedResult.refMissingHeadDecorations);
             cachedResult.refMissingTailDecorations = filter(cachedResult.refMissingTailDecorations);
+            cachedResult.refSingleCharDecorations = filter(cachedResult.refSingleCharDecorations || []);
             cachedResult.hints = hints;
             
             for(const [line, decs] of newDecorationsMap) {
@@ -633,12 +660,14 @@ async function updateReferenceLineInclusion(sourceDoc: vscode.TextDocument, targ
                 cachedResult.refFoundTailDecorations.push(...decs.tail);
                 cachedResult.refMissingHeadDecorations.push(...decs.missingHead);
                 cachedResult.refMissingTailDecorations.push(...decs.missingTail);
+                if (cachedResult.refSingleCharDecorations) cachedResult.refSingleCharDecorations.push(...decs.singleChar);
             }
             
              editor.setDecorations(inclusionRefTokenFoundHeadDecorationType, cachedResult.refFoundHeadDecorations);
              editor.setDecorations(inclusionRefTokenFoundTailDecorationType, cachedResult.refFoundTailDecorations);
              editor.setDecorations(inclusionRefTokenMissingHeadDecorationType, cachedResult.refMissingHeadDecorations);
              editor.setDecorations(inclusionRefTokenMissingTailDecorationType, cachedResult.refMissingTailDecorations);
+             editor.setDecorations(inclusionSingleCharDecorationType, cachedResult.refSingleCharDecorations || []);
         }
     }
 }
@@ -663,6 +692,7 @@ function updateDecorations() {
     if (inclusionRefTokenFoundTailDecorationType) inclusionRefTokenFoundTailDecorationType.dispose();
     if (inclusionRefTokenMissingHeadDecorationType) inclusionRefTokenMissingHeadDecorationType.dispose();
     if (inclusionRefTokenMissingTailDecorationType) inclusionRefTokenMissingTailDecorationType.dispose();
+    if (inclusionSingleCharDecorationType) inclusionSingleCharDecorationType.dispose();
 
     exactDecorationType = vscode.window.createTextEditorDecorationType({ backgroundColor: exactColor, overviewRulerColor: exactColor, overviewRulerLane: vscode.OverviewRulerLane.Right });
     partialDecorationType = vscode.window.createTextEditorDecorationType({ backgroundColor: partialColor, overviewRulerColor: partialColor, overviewRulerLane: vscode.OverviewRulerLane.Right });
@@ -701,6 +731,10 @@ function updateDecorations() {
         borderStyle: 'solid',
         borderColor: 'rgba(255, 0, 38, 1)',
         borderRadius: '0px'
+    });
+
+    inclusionSingleCharDecorationType = vscode.window.createTextEditorDecorationType({ 
+        textDecoration: 'none; background-image: radial-gradient(circle, rgba(128, 128, 128, 1) 3px, transparent 3px); background-size: 100% 8px; background-repeat: no-repeat; background-position: center bottom -4px;'
     });
 
     hintDecorationType = vscode.window.createTextEditorDecorationType({
@@ -836,6 +870,7 @@ function clearDecorations(editor: vscode.TextEditor) {
     if (inclusionRefTokenFoundTailDecorationType) editor.setDecorations(inclusionRefTokenFoundTailDecorationType, []);
     if (inclusionRefTokenMissingHeadDecorationType) editor.setDecorations(inclusionRefTokenMissingHeadDecorationType, []);
     if (inclusionRefTokenMissingTailDecorationType) editor.setDecorations(inclusionRefTokenMissingTailDecorationType, []);
+    if (inclusionSingleCharDecorationType) editor.setDecorations(inclusionSingleCharDecorationType, []);
 }
 
 function updateHighlighting(editor: vscode.TextEditor, searchText: string) {
@@ -928,6 +963,8 @@ interface InclusionResult {
     refFoundTailDecorations: vscode.Range[];
     refMissingHeadDecorations: vscode.Range[];
     refMissingTailDecorations: vscode.Range[];
+    listSingleCharDecorations: vscode.Range[];
+    refSingleCharDecorations: vscode.Range[];
     hints: Map<number, string>;
     segments?: string[][];
 }
@@ -1133,24 +1170,31 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
     const refMissingTailDecorations: vscode.Range[] = [];
     const listHeadDecorations: vscode.Range[] = [];
     const listTailDecorations: vscode.Range[] = [];
+    const listSingleCharDecorations: vscode.Range[] = [];
+    const refSingleCharDecorations: vscode.Range[] = [];
 
     const findTokenRanges = (lineText: string, tokens: string[], lineIndex: number) => {
         const headRanges: vscode.Range[] = [];
         const tailRanges: vscode.Range[] = [];
+        const singleCharRanges: vscode.Range[] = [];
         let currentPos = 0;
         for (const token of tokens) {
             const idx = lineText.indexOf(token, currentPos);
             if (idx !== -1) {
-                // First character: Double underline
-                headRanges.push(new vscode.Range(lineIndex, idx, lineIndex, idx + 1));
-                // Rest of the characters: Single underline (if token length > 1)
-                if (token.length > 1) {
-                    tailRanges.push(new vscode.Range(lineIndex, idx + 1, lineIndex, idx + token.length));
+                if (token.length === 1) {
+                    singleCharRanges.push(new vscode.Range(lineIndex, idx, lineIndex, idx + 1));
+                } else {
+                    // First character: Double underline
+                    headRanges.push(new vscode.Range(lineIndex, idx, lineIndex, idx + 1));
+                    // Rest of the characters: Single underline (if token length > 1)
+                    if (token.length > 1) {
+                        tailRanges.push(new vscode.Range(lineIndex, idx + 1, lineIndex, idx + token.length));
+                    }
                 }
                 currentPos = idx + token.length;
             }
         }
-        return { headRanges, tailRanges };
+        return { headRanges, tailRanges, singleCharRanges };
     };
 
     const docLines = document.getText().split(/\r?\n/);
@@ -1163,9 +1207,10 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
              if (line.includes(HINT_MARKER) || line.trim().startsWith(INFO_PREFIX.trim())) continue;
              const c = clean(line).replace(/\s/g, '');
              if (c === itemClean) {
-                 const { headRanges, tailRanges } = findTokenRanges(line, tokens, l);
+                 const { headRanges, tailRanges, singleCharRanges } = findTokenRanges(line, tokens, l);
                  listHeadDecorations.push(...headRanges);
                  listTailDecorations.push(...tailRanges);
+                 listSingleCharDecorations.push(...singleCharRanges);
                  break; 
              }
         }
@@ -1176,17 +1221,26 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
         const refItem = refLineData[i];
         const refTokens = refSegments[i];
         let bestMatch = { index: -1, inclusion: -1, contentLen: -1 };
-        
-        for (let j = 0; j < listItems.length; j++) {
-            const listTokens = listSegments[j];
-            const listTokensSet = new Set(listTokens);
-            let currentFound = 0;
-            for (const t of refTokens) if (listTokensSet.has(t)) currentFound++;
-            
-            const inclusion = refTokens.length > 0 ? (currentFound / refTokens.length) : 0;
-            const contentLen = listItems[j].text.length;
-            
-            if (inclusion > bestMatch.inclusion) {
+            for (let j = 0; j < listItems.length; j++) {
+                const listTokens = listSegments[j];
+                const listTokensSet = new Set(listTokens);
+                
+                let blueWeight = 0;
+                let totalWeight = 0;
+
+                for (const t of refTokens) {
+                    if (t.length < 2) continue;
+                    const weight = t.length;
+                    totalWeight += weight;
+                    if (listTokensSet.has(t)) {
+                        blueWeight += weight;
+                    }
+                }
+                
+                const inclusion = totalWeight > 0 ? (blueWeight / totalWeight) : 0;
+                const contentLen = listItems[j].text.length;
+                
+                 if (inclusion > bestMatch.inclusion) {
                 bestMatch = { index: j, inclusion, contentLen };
             } else if (inclusion === bestMatch.inclusion) {
                 if (contentLen > bestMatch.contentLen) bestMatch = { index: j, inclusion, contentLen };
@@ -1205,20 +1259,24 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
             for (const token of refTokens) {
                 const idx = lineText.indexOf(token, currentPos);
                 if (idx !== -1) {
-                    // First character: Double underline
-                    const headRange = new vscode.Range(refItem.index, idx, refItem.index, idx + 1);
-                    // Rest of the characters: Single underline
-                    let tailRange: vscode.Range | null = null;
-                    if (token.length > 1) {
-                        tailRange = new vscode.Range(refItem.index, idx + 1, refItem.index, idx + token.length);
-                    }
-
-                    if (bestListTokensSet.has(token)) {
-                        refFoundHeadDecorations.push(headRange);
-                        if (tailRange) refFoundTailDecorations.push(tailRange);
+                    if (token.length === 1) {
+                        refSingleCharDecorations.push(new vscode.Range(refItem.index, idx, refItem.index, idx + 1));
                     } else {
-                        refMissingHeadDecorations.push(headRange);
-                        if (tailRange) refMissingTailDecorations.push(tailRange);
+                        // First character: Double underline
+                        const headRange = new vscode.Range(refItem.index, idx, refItem.index, idx + 1);
+                        // Rest of the characters: Single underline
+                        let tailRange: vscode.Range | null = null;
+                        if (token.length > 1) {
+                            tailRange = new vscode.Range(refItem.index, idx + 1, refItem.index, idx + token.length);
+                        }
+
+                        if (bestListTokensSet.has(token)) {
+                            refFoundHeadDecorations.push(headRange);
+                            if (tailRange) refFoundTailDecorations.push(tailRange);
+                        } else {
+                            refMissingHeadDecorations.push(headRange);
+                            if (tailRange) refMissingTailDecorations.push(tailRange);
+                        }
                     }
                     currentPos = idx + token.length;
                 }
@@ -1234,6 +1292,8 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
         refFoundTailDecorations,
         refMissingHeadDecorations,
         refMissingTailDecorations,
+        listSingleCharDecorations,
+        refSingleCharDecorations,
         hints,
         segments
     });
@@ -1241,6 +1301,7 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
     if (editor) {
         editor.setDecorations(inclusionListTokenHeadDecorationType, listHeadDecorations);
         editor.setDecorations(inclusionListTokenTailDecorationType, listTailDecorations);
+        editor.setDecorations(inclusionSingleCharDecorationType, listSingleCharDecorations);
     }
 
     if (targetDoc) {
@@ -1253,6 +1314,7 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
             targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, refFoundTailDecorations);
             targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, refMissingHeadDecorations);
             targetEditor.setDecorations(inclusionRefTokenMissingTailDecorationType, refMissingTailDecorations);
+            targetEditor.setDecorations(inclusionSingleCharDecorationType, refSingleCharDecorations);
         }
     }
 }

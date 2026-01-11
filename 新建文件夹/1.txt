@@ -1,10 +1,11 @@
-#check reference.txt
-list(MyList){
-    apple
-    banana
-    orange
-}
+#check degree of inclusion reference.txt 
 list(fruits){
     apple
     banana
+    有偿家教
+的行为体现了/违背了为人师表的要求为人师表要求教师坚守高尚情操，知荣明耻，严于律己，以身作则；衣着得体，语言规范，举止文明。团结协作，尊重家长。廉洁奉公，关心集体,抵制有偿家教，不谋私利
+的行为体现了违背了为人师表的要求为人师表要求教师坚守高尚情操知荣明耻严于律己以身作则衣着得体语言规范举止文明团结协作尊重家长廉洁奉公关心集体抵制有偿家教不谋私利
+
+有偿家教
+
 }
