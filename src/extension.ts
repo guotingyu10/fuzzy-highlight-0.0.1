@@ -148,6 +148,32 @@ export function activate(context: vscode.ExtensionContext) {
         triggerUpdateAll();
     }));
 
+    context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.unmarkAsReference', async () => {
+        markedReferenceUri = undefined;
+        
+        // Clear caches and decorations immediately
+        const editor = vscode.window.activeTextEditor;
+        if (editor) {
+             const uri = editor.document.uri.toString();
+             documentHintMap.delete(uri);
+             documentDecorationMap.delete(uri);
+             resultCache.delete(uri);
+             sourceListCache.delete(uri);
+             
+             // Clear visual elements
+             updateHintDecorations(editor, new Map());
+             editor.setDecorations(inclusionRefTokenFoundHeadDecorationType, []);
+             editor.setDecorations(inclusionRefTokenFoundTailDecorationType, []);
+             editor.setDecorations(inclusionRefTokenMissingHeadDecorationType, []);
+             editor.setDecorations(inclusionRefTokenMissingTailDecorationType, []);
+             editor.setDecorations(inclusionMergedDecorationType, []);
+             editor.setDecorations(inclusionSingleCharDecorationType, []);
+        }
+
+        vscode.window.showInformationMessage(`Unmarked reference file`);
+        triggerUpdateAll();
+    }));
+
     context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.reloadHints', async () => {
         const editor = vscode.window.activeTextEditor;
         if (!editor) return;

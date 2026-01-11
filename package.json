@@ -71,6 +71,11 @@
         "category": "Fuzzy Highlight"
       },
       {
+        "command": "fuzzy-highlight.unmarkAsReference",
+        "title": "Unmark as reference.txt",
+        "category": "Fuzzy Highlight"
+      },
+      {
         "command": "fuzzy-highlight.reloadHints",
         "title": "Reload Hints",
         "category": "Fuzzy Highlight"
@@ -94,6 +99,11 @@
       "editor/context": [
         {
           "command": "fuzzy-highlight.markAsReference",
+          "group": "navigation",
+          "when": "editorTextFocus"
+        },
+        {
+          "command": "fuzzy-highlight.unmarkAsReference",
           "group": "navigation",
           "when": "editorTextFocus"
         },
