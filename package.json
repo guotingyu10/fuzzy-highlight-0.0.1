@@ -141,6 +141,16 @@
           "default": [],
           "description": "Array of strings to ignore when comparing lines for duplicates."
         },
+        "fuzzyHighlight.smartSegmentation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable smart segmentation merging (check if combined tokens match)."
+        },
+        "fuzzyHighlight.enableLCSInclusion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable Longest Common Subsequence inclusion calculation (disables segmentation)."
+        },
         "fuzzyHighlight.hintPosition": {
           "type": "string",
           "enum": [
@@ -163,4 +173,5 @@
     "@types/node": "16.x",
     "typescript": "^4.9.0"
   }
+  
 }
