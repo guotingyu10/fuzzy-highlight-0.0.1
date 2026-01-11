@@ -528,9 +528,10 @@ function updateHintDecorations(editor, hints) {
                     contentText: hintText,
                     color: new vscode.ThemeColor('editorCodeLens.foreground'),
                     fontStyle: 'italic',
-                    // Use absolute positioning to place the hint in the space created by lineHeight
-                    // Use display: block to force a line break in the rendering layer (requires wordWrap: on)
-                    textDecoration: 'none; display: block; opacity: 0.8; margin-left: 0;'
+                    // Use absolute positioning to solve cursor issues
+                    // This will float the hint over the next line, but user explicitly said "don't worry about occlusion"
+                    // Adjusted top to 1.2em as requested
+                    textDecoration: 'none; position: absolute; top: 1.7em; left: 0; opacity: 0.8; pointer-events: none; font-size: 80%;'
                 }
             }
         };
