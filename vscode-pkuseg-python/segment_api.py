@@ -39,9 +39,26 @@ def greedy_lcs_match(ref_text, list_text):
         
         # Mask
         r_seq = r_seq[:match.a] + ('\0' * match.size) + r_seq[match.a + match.size:]
-        l_seq = l_seq[:match.b] + ('\1' * match.size) + l_seq[match.b + match.size:]
+        # l_seq = l_seq[:match.b] + ('\1' * match.size) + l_seq[match.b + match.size:] # Don't mask list to allow reuse
             
     return total_len, ranges
+
+def merge_intervals(ranges):
+    if not ranges:
+        return []
+    # ranges is list of [start, end]
+    ranges.sort(key=lambda x: x[0])
+    merged = []
+    for current in ranges:
+        if not merged:
+            merged.append(current)
+        else:
+            prev = merged[-1]
+            if current[0] <= prev[1]: # Overlap or adjacent
+                prev[1] = max(prev[1], current[1])
+            else:
+                merged.append(current)
+    return merged
 
 def main():
     try:
@@ -71,6 +88,7 @@ def main():
                     results = []
                     for i, ref_line in enumerate(ref_lines):
                         best_match = {"index": -1, "inclusion": 0, "ranges": []}
+                        
                         if not ref_line:
                             results.append(best_match)
                             continue
@@ -82,6 +100,7 @@ def main():
 
                         for j, list_item in enumerate(list_items):
                             matched_len, ranges = greedy_lcs_match(ref_line, list_item)
+                            
                             inclusion = matched_len / ref_len
                             
                             if inclusion > best_match["inclusion"]:
@@ -89,7 +108,7 @@ def main():
                             elif inclusion == best_match["inclusion"]:
                                 if best_match["index"] == -1 or len(list_item) > len(list_items[best_match["index"]]):
                                      best_match = {"index": j, "inclusion": inclusion, "ranges": ranges}
-                                     
+                        
                         results.append(best_match)
                     print(json.dumps(results), flush=True)
                     
