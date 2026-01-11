@@ -1096,32 +1096,18 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
     const allTextsHash = JSON.stringify(allTexts);
     const cacheKey = document.uri.toString();
     const cachedResult = resultCache.get(cacheKey);
-    if (cachedResult && cachedResult.hash === allTextsHash) {
-        if (editor) {
-            editor.setDecorations(inclusionListTokenHeadDecorationType, cachedResult.listHeadDecorations);
-            editor.setDecorations(inclusionListTokenTailDecorationType, cachedResult.listTailDecorations);
-        }
-        if (targetDoc) {
-            documentHintMap.set(targetDoc.uri.toString(), cachedResult.hints);
-            globalCodeLensProvider?.refresh();
-            const targetEditor = vscode.window.visibleTextEditors.find(e => e.document === targetDoc);
-            if (targetEditor) {
-                updateHintDecorations(targetEditor, cachedResult.hints);
-                targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, cachedResult.refFoundHeadDecorations);
-                targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, cachedResult.refFoundTailDecorations);
-                targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, cachedResult.refMissingHeadDecorations);
-                targetEditor.setDecorations(inclusionRefTokenMissingTailDecorationType, cachedResult.refMissingTailDecorations);
-            }
-        }
-        return;
-    }
     let segments;
-    try {
-        segments = await pythonService.segment(allTexts);
+    if (cachedResult && cachedResult.hash === allTextsHash && cachedResult.segments) {
+        segments = cachedResult.segments;
     }
-    catch (e) {
-        console.error(e);
-        return;
+    else {
+        try {
+            segments = await pythonService.segment(allTexts);
+        }
+        catch (e) {
+            console.error(e);
+            return;
+        }
     }
     const listSegments = segments.slice(0, listItems.length);
     const refSegments = segments.slice(listItems.length);
@@ -1237,7 +1223,8 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
         refFoundTailDecorations,
         refMissingHeadDecorations,
         refMissingTailDecorations,
-        hints
+        hints,
+        segments
     });
     if (editor) {
         editor.setDecorations(inclusionListTokenHeadDecorationType, listHeadDecorations);

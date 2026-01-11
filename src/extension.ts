@@ -929,6 +929,7 @@ interface InclusionResult {
     refMissingHeadDecorations: vscode.Range[];
     refMissingTailDecorations: vscode.Range[];
     hints: Map<number, string>;
+    segments?: string[][];
 }
 
 const resultCache = new Map<string, InclusionResult>();
@@ -1106,30 +1107,14 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
     const cacheKey = document.uri.toString();
     const cachedResult = resultCache.get(cacheKey);
 
-    if (cachedResult && cachedResult.hash === allTextsHash) {
-        if (editor) {
-            editor.setDecorations(inclusionListTokenHeadDecorationType, cachedResult.listHeadDecorations);
-            editor.setDecorations(inclusionListTokenTailDecorationType, cachedResult.listTailDecorations);
-        }
-        if (targetDoc) {
-             documentHintMap.set(targetDoc.uri.toString(), cachedResult.hints);
-             globalCodeLensProvider?.refresh();
-             const targetEditor = vscode.window.visibleTextEditors.find(e => e.document === targetDoc);
-             if (targetEditor) {
-                 updateHintDecorations(targetEditor, cachedResult.hints);
-                 targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, cachedResult.refFoundHeadDecorations);
-                 targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, cachedResult.refFoundTailDecorations);
-                 targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, cachedResult.refMissingHeadDecorations);
-                 targetEditor.setDecorations(inclusionRefTokenMissingTailDecorationType, cachedResult.refMissingTailDecorations);
-             }
-        }
-        return;
-    }
-
     let segments: string[][];
-    try {
-        segments = await pythonService.segment(allTexts);
-    } catch (e) { console.error(e); return; }
+    if (cachedResult && cachedResult.hash === allTextsHash && cachedResult.segments) {
+        segments = cachedResult.segments;
+    } else {
+        try {
+            segments = await pythonService.segment(allTexts);
+        } catch (e) { console.error(e); return; }
+    }
 
     const listSegments = segments.slice(0, listItems.length);
     const refSegments = segments.slice(listItems.length);
@@ -1249,7 +1234,8 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
         refFoundTailDecorations,
         refMissingHeadDecorations,
         refMissingTailDecorations,
-        hints
+        hints,
+        segments
     });
 
     if (editor) {
