@@ -27,6 +27,7 @@ let inclusionMergedDecorationType: vscode.TextEditorDecorationType;
 
 let updateTimeout: NodeJS.Timeout | undefined;
 let duplicateCheckTimeout: NodeJS.Timeout | undefined;
+let isDuplicateCheckEnabled: boolean = false;
 
 interface ListDefinition {
     name: string;
@@ -281,6 +282,15 @@ export function activate(context: vscode.ExtensionContext) {
     globalCodeLensProvider = codeLensProvider;
     context.subscriptions.push(vscode.languages.registerCodeLensProvider({ scheme: 'file' }, codeLensProvider));
 
+    context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.toggleDuplicateCheck', () => {
+        isDuplicateCheckEnabled = !isDuplicateCheckEnabled;
+        const status = isDuplicateCheckEnabled ? 'Enabled' : 'Disabled';
+        vscode.window.showInformationMessage(`Duplicate Line Check ${status}`);
+        if (vscode.window.activeTextEditor) {
+            triggerUpdateDuplicateLines(vscode.window.activeTextEditor);
+        }
+    }));
+
     context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.openCustomEditor', async (uri: vscode.Uri) => {
         if (!uri) {
             const editor = vscode.window.activeTextEditor;
@@ -372,6 +382,7 @@ async function calculateInclusionHints(referenceDoc: vscode.TextDocument, target
     const config = vscode.workspace.getConfiguration('fuzzyHighlight');
     const enableSmart = config.get<boolean>('smartSegmentation') ?? true;
     const ignoredStrings = config.get<string[]>('ignoredStrings') || [];
+    const commentSymbol = config.get<string>('commentSymbol') || '//';
     const clean = (s: string) => {
         let res = s;
         for (const ignored of ignoredStrings) res = res.split(ignored).join('');
@@ -395,6 +406,7 @@ async function calculateInclusionHints(referenceDoc: vscode.TextDocument, target
     const refLines = targetContent.split(/\r?\n/);
     const refLineData: { index: number, text: string, cleanText: string }[] = [];
     refLines.forEach((line, idx) => {
+        if (line.trim().startsWith(commentSymbol)) return;
         const c = clean(line);
         refLineData.push({ index: idx, text: line, cleanText: c });
         allTexts.push(c);
@@ -740,10 +752,17 @@ async function updateReferenceLineInclusion(sourceDoc: vscode.TextDocument, targ
     const cache = sourceListCache.get(sourceDoc.uri.toString());
     if (!cache) return;
     
+    const commentSymbol = config.get<string>('commentSymbol') || '//';
+
     const linesText: string[] = [];
+    const validLinesToUpdate: number[] = [];
     for(const lineIdx of linesToUpdate) {
         if(lineIdx < targetDoc.lineCount) {
-             linesText.push(targetDoc.lineAt(lineIdx).text);
+             const text = targetDoc.lineAt(lineIdx).text;
+             if (!text.trim().startsWith(commentSymbol)) {
+                 linesText.push(text);
+                 validLinesToUpdate.push(lineIdx);
+             }
         }
     }
     if(linesText.length === 0) return;
@@ -772,7 +791,7 @@ async function updateReferenceLineInclusion(sourceDoc: vscode.TextDocument, targ
         } catch (e) { console.error(e); return; }
 
         lcsResults.forEach((res: any, idx: number) => {
-            const lineIdx = linesToUpdate[idx];
+            const lineIdx = validLinesToUpdate[idx];
             const lineText = linesText[idx];
             
             const headRanges: vscode.Range[] = [];
@@ -807,8 +826,8 @@ async function updateReferenceLineInclusion(sourceDoc: vscode.TextDocument, targ
             segments = await pythonService.segment(cleanTexts);
         } catch (e) { console.error(e); return; }
         
-        for(let k=0; k<linesToUpdate.length; k++) {
-            const lineIdx = linesToUpdate[k];
+        for(let k=0; k<validLinesToUpdate.length; k++) {
+            const lineIdx = validLinesToUpdate[k];
             const lineText = linesText[k];
             const refTokens = segments[k];
             
@@ -1312,8 +1331,12 @@ function triggerUpdateDuplicateLines(editor: vscode.TextEditor) {
                      }
                  }
              } else {
-                 updateGlobalDuplicateDecorations(editor);
-             }
+                if (isDuplicateCheckEnabled) {
+                    updateGlobalDuplicateDecorations(editor);
+                } else {
+                    if (duplicateDecorationType) editor.setDecorations(duplicateDecorationType, []);
+                }
+            }
         }
     }, 500); 
 }
@@ -1476,6 +1499,7 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
     const enableSmart = config.get<boolean>('smartSegmentation') ?? true;
     const enableLCS = config.get<boolean>('enableLCSInclusion') ?? false;
     const ignoredStrings = config.get<string[]>('ignoredStrings') || [];
+    const commentSymbol = config.get<string>('commentSymbol') || '//';
     const lists = parseLists(document.getText(), ignoredStrings);
     if (lists.length === 0) return;
     const currentDir = path.dirname(document.uri.fsPath);
@@ -1514,6 +1538,7 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
     });
     const refLineData: { index: number, text: string, cleanText: string }[] = [];
     refLines.forEach((line, idx) => {
+        if (line.trim().startsWith(commentSymbol)) return;
         const c = clean(line);
         refLineData.push({ index: idx, text: line, cleanText: c });
         allTexts.push(c);

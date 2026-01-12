@@ -79,6 +79,11 @@
         "command": "fuzzy-highlight.reloadHints",
         "title": "Reload Hints",
         "category": "Fuzzy Highlight"
+      },
+      {
+        "command": "fuzzy-highlight.toggleDuplicateCheck",
+        "title": "Toggle Check Identical Lines",
+        "category": "Fuzzy Highlight"
       }
     ],
     "keybindings": [
@@ -109,6 +114,11 @@
         },
         {
           "command": "fuzzy-highlight.reloadHints",
+          "group": "navigation",
+          "when": "editorTextFocus"
+        },
+        {
+          "command": "fuzzy-highlight.toggleDuplicateCheck",
           "group": "navigation",
           "when": "editorTextFocus"
         }
@@ -169,6 +179,11 @@
           ],
           "default": "nextLine",
           "description": "Position of the hint information in reference.txt."
+        },
+        "fuzzyHighlight.commentSymbol": {
+          "type": "string",
+          "default": "//",
+          "description": "Symbol to identify comment lines in reference.txt. Lines starting with this symbol will be ignored."
         }
       }
     }
