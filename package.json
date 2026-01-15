@@ -31,6 +31,12 @@
         "priority": "option"
       }
     ],
+    "fileDecorations": [
+      {
+        "id": "fuzzyHighlight.inclusionCheck",
+        "label": "Inclusion Degree Check Files"
+      }
+    ],
     "languages": [
       {
         "id": "reference-list",
@@ -84,6 +90,11 @@
         "command": "fuzzy-highlight.toggleDuplicateCheck",
         "title": "Toggle Check Identical Lines",
         "category": "Fuzzy Highlight"
+      },
+      {
+        "command": "fuzzy-highlight.searchInclusion",
+        "title": "Search Inclusion in Lists",
+        "category": "Fuzzy Highlight"
       }
     ],
     "keybindings": [
@@ -119,6 +130,11 @@
         },
         {
           "command": "fuzzy-highlight.toggleDuplicateCheck",
+          "group": "navigation",
+          "when": "editorTextFocus"
+        },
+        {
+          "command": "fuzzy-highlight.searchInclusion",
           "group": "navigation",
           "when": "editorTextFocus"
         }
@@ -184,6 +200,26 @@
           "type": "string",
           "default": "//",
           "description": "Symbol to identify comment lines in reference.txt. Lines starting with this symbol will be ignored."
+        },
+        "fuzzyHighlight.lcsWeightedInclusion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use weighted inclusion in LCS mode: blue word weights override raw length."
+        },
+        "fuzzyHighlight.lcsBlueWeightThreshold": {
+          "type": "number",
+          "default": 4,
+          "description": "Threshold length for blue words. If length >= threshold, use bonus rule."
+        },
+        "fuzzyHighlight.lcsBlueWeightBonus": {
+          "type": "number",
+          "default": 4,
+          "description": "Bonus added to blue word weight when length >= threshold (weight = len + bonus)."
+        },
+        "fuzzyHighlight.lcsBlueWeightOverrides": {
+          "type": "object",
+          "default": {},
+          "description": "Overrides for specific blue word lengths, e.g. {\"4\":8}."
         }
       }
     }

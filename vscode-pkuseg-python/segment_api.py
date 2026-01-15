@@ -7,7 +7,10 @@ import difflib
 current_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(current_dir)
 
-import pkuseg
+try:
+    import pkuseg
+except Exception:
+    pkuseg = None
 
 def greedy_lcs_match(ref_text, list_text):
     # Find all common substrings >= 2 chars, greedy
@@ -62,8 +65,7 @@ def merge_intervals(ranges):
 
 def main():
     try:
-        # Initialize
-        seg = pkuseg.pkuseg(model_name='news')
+        seg = None
         print("READY", flush=True)
 
         for line in sys.stdin:
@@ -77,6 +79,15 @@ def main():
                 if command == "segment":
                     texts = data.get("texts", [])
                     results = []
+                    if seg is None:
+                        if pkuseg is None:
+                            print(json.dumps({"error": "pkuseg not available"}), flush=True)
+                            continue
+                        try:
+                            seg = pkuseg.pkuseg(model_name='news')
+                        except Exception as e:
+                            print(json.dumps({"error": f"pkuseg init failed: {str(e)}"}), flush=True)
+                            continue
                     for text in texts:
                         results.append(seg.cut(text))
                     print(json.dumps(results), flush=True)
@@ -88,18 +99,20 @@ def main():
                     results = []
                     for i, ref_line in enumerate(ref_lines):
                         best_match = {"index": -1, "inclusion": 0, "ranges": []}
+                        candidates = []
                         
                         if not ref_line:
-                            results.append(best_match)
+                            results.append({**best_match, "candidates": candidates})
                             continue
                             
                         ref_len = len(ref_line)
                         if ref_len == 0:
-                            results.append(best_match)
+                            results.append({**best_match, "candidates": candidates})
                             continue
 
                         for j, list_item in enumerate(list_items):
                             matched_len, ranges = greedy_lcs_match(ref_line, list_item)
+                            candidates.append({"index": j, "matched": matched_len, "ranges": ranges})
                             
                             inclusion = matched_len / ref_len
                             
@@ -109,7 +122,7 @@ def main():
                                 if best_match["index"] == -1 or len(list_item) > len(list_items[best_match["index"]]):
                                      best_match = {"index": j, "inclusion": inclusion, "ranges": ranges}
                         
-                        results.append(best_match)
+                        results.append({**best_match, "candidates": candidates})
                     print(json.dumps(results), flush=True)
                     
             except Exception as e:

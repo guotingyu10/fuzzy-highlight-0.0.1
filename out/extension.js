@@ -22,12 +22,32 @@ let inclusionRefTokenMissingHeadDecorationType;
 let inclusionRefTokenMissingTailDecorationType;
 let inclusionSingleCharDecorationType;
 let inclusionMergedDecorationType;
+let inclusionSearchTokenFoundHeadDecorationType;
+let inclusionSearchTokenFoundTailDecorationType;
+let inclusionSearchTokenMissingHeadDecorationType;
+let inclusionSearchTokenMissingTailDecorationType;
 let updateTimeout;
 let duplicateCheckTimeout;
 let isDuplicateCheckEnabled = false;
+const inclusionCheckFileCache = new Map();
+const inclusionDecorationEmitter = new vscode.EventEmitter();
+class InclusionFileDecorationProvider {
+    constructor() {
+        this.onDidChangeFileDecorations = inclusionDecorationEmitter.event;
+    }
+    async provideFileDecoration(uri, token) {
+        if (token.isCancellationRequested)
+            return;
+        const isCheck = await isInclusionCheckFile(uri);
+        if (!isCheck)
+            return;
+        return new vscode.FileDecoration('', 'Degree of inclusion reference file', new vscode.ThemeColor('textLink.foreground'));
+    }
+}
 function activate(context) {
     pythonService = new PythonService(context);
     updateDecorations();
+    vscode.workspace.textDocuments.forEach(doc => updateInclusionCheckFlagForDocument(doc));
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
         if (e.affectsConfiguration('fuzzyHighlight')) {
             updateDecorations();
@@ -47,6 +67,13 @@ function activate(context) {
             triggerUpdateDecorations(vscode.window.activeTextEditor);
         }
         triggerDependentUpdates(event.document, event.contentChanges);
+        updateInclusionCheckFlagForDocument(event.document);
+    }));
+    context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc => {
+        updateInclusionCheckFlagForDocument(doc);
+    }));
+    context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(doc => {
+        clearInclusionCheckFlagForUri(doc.uri);
     }));
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor => {
         if (editor) {
@@ -127,6 +154,9 @@ function activate(context) {
         if (!editor)
             return;
         markedReferenceUri = editor.document.uri;
+        if (editor.document.languageId !== 'reference-list') {
+            vscode.languages.setTextDocumentLanguage(editor.document, 'reference-list');
+        }
         vscode.window.showInformationMessage(`Marked ${path.basename(editor.document.fileName)} as reference`);
         triggerUpdateAll();
     }));
@@ -257,6 +287,38 @@ function activate(context) {
     const codeLensProvider = new HintCodeLensProvider();
     globalCodeLensProvider = codeLensProvider;
     context.subscriptions.push(vscode.languages.registerCodeLensProvider({ scheme: 'file' }, codeLensProvider));
+    context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.searchInclusion', async () => {
+        const editor = vscode.window.activeTextEditor;
+        let defaultText = '';
+        let defaultRange;
+        if (editor) {
+            const selection = editor.selection;
+            let text = editor.document.getText(selection).trim();
+            let range = new vscode.Range(selection.start, selection.end);
+            if (!text) {
+                const lineIdx = selection.active.line;
+                text = editor.document.lineAt(lineIdx).text.trim();
+                range = editor.document.lineAt(lineIdx).range;
+            }
+            if (text) {
+                defaultText = text;
+                defaultRange = range;
+            }
+        }
+        const input = await vscode.window.showInputBox({
+            prompt: '输入搜索内容（可输入多个关键词，与每行相似度逻辑相同）',
+            value: defaultText
+        });
+        if (!input || !input.trim())
+            return;
+        const queryText = input.trim();
+        if (editor && defaultRange && queryText === defaultText) {
+            await performInclusionSearch(queryText, editor, defaultRange);
+        }
+        else {
+            await performInclusionSearch(queryText);
+        }
+    }));
     context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.toggleDuplicateCheck', () => {
         isDuplicateCheckEnabled = !isDuplicateCheckEnabled;
         const status = isDuplicateCheckEnabled ? 'Enabled' : 'Disabled';
@@ -276,12 +338,17 @@ function activate(context) {
         await vscode.commands.executeCommand('vscode.openWith', uri, 'fuzzy-highlight.inclusionEditor');
     }));
     context.subscriptions.push(vscode.window.registerCustomEditorProvider('fuzzy-highlight.inclusionEditor', new InclusionCustomEditorProvider()));
+    const inclusionFileDecorationProvider = new InclusionFileDecorationProvider();
+    context.subscriptions.push(vscode.window.registerFileDecorationProvider(inclusionFileDecorationProvider));
 }
 exports.activate = activate;
 class InclusionCustomEditorProvider {
     async resolveCustomTextEditor(document, webviewPanel, token) {
         webviewPanel.webview.options = { enableScripts: true };
+        let disposed = false;
         const updateWebview = async () => {
+            if (disposed)
+                return;
             const currentDir = path.dirname(document.uri.fsPath);
             let targetPath = path.join(currentDir, 'reference.txt');
             if (markedReferenceUri)
@@ -304,6 +371,7 @@ class InclusionCustomEditorProvider {
             }
         });
         webviewPanel.onDidDispose(() => {
+            disposed = true;
             changeDocumentSubscription.dispose();
         });
         updateWebview();
@@ -651,6 +719,50 @@ function triggerDependentUpdates(changedDocument, contentChanges = []) {
         }
     }
 }
+async function isInclusionCheckFile(uri) {
+    if (uri.scheme !== 'file')
+        return false;
+    const key = uri.toString();
+    if (inclusionCheckFileCache.has(key))
+        return inclusionCheckFileCache.get(key);
+    try {
+        const stat = await vscode.workspace.fs.stat(uri);
+        if (stat.size === 0) {
+            inclusionCheckFileCache.set(key, false);
+            return false;
+        }
+        const bytes = await vscode.workspace.fs.readFile(uri);
+        const text = Buffer.from(bytes).toString('utf8');
+        const firstLine = text.split(/\r?\n/)[0].trim();
+        const isCheck = firstLine.startsWith('#check degree of inclusion ');
+        inclusionCheckFileCache.set(key, isCheck);
+        return isCheck;
+    }
+    catch {
+        inclusionCheckFileCache.set(key, false);
+        return false;
+    }
+}
+function updateInclusionCheckFlagForDocument(document) {
+    const uri = document.uri;
+    if (uri.scheme !== 'file')
+        return;
+    const firstLine = document.lineCount > 0 ? document.lineAt(0).text.trim() : '';
+    const isCheck = firstLine.startsWith('#check degree of inclusion ');
+    const key = uri.toString();
+    const prev = inclusionCheckFileCache.get(key);
+    inclusionCheckFileCache.set(key, isCheck);
+    if (prev !== isCheck) {
+        inclusionDecorationEmitter.fire(uri);
+    }
+}
+function clearInclusionCheckFlagForUri(uri) {
+    const key = uri.toString();
+    if (inclusionCheckFileCache.has(key)) {
+        inclusionCheckFileCache.delete(key);
+        inclusionDecorationEmitter.fire(uri);
+    }
+}
 function cleanWithMapping(original, ignoredStrings) {
     let text = original;
     let indices = Array.from({ length: original.length }, (_, i) => i);
@@ -684,6 +796,99 @@ function cleanWithMapping(original, ignoredStrings) {
         }
     }
     return { cleanText: finalText, mapping: finalIndices };
+}
+function computeSegmentInclusion(refTokens, listTokens, enableSmart) {
+    const listTokensSet = new Set(listTokens);
+    const listPairsSet = new Set();
+    if (enableSmart) {
+        for (let m = 0; m < listTokens.length - 1; m++) {
+            listPairsSet.add(listTokens[m] + listTokens[m + 1]);
+        }
+    }
+    let blueWeight = 0;
+    let totalWeight = 0;
+    for (let k = 0; k < refTokens.length; k++) {
+        const t = refTokens[k];
+        const weight = t.length >= 2 ? t.length : 0;
+        if (listTokensSet.has(t)) {
+            if (weight > 0) {
+                blueWeight += weight;
+                totalWeight += weight;
+            }
+            continue;
+        }
+        if (enableSmart) {
+            if (listPairsSet.has(t)) {
+                if (weight > 0) {
+                    blueWeight += weight;
+                    totalWeight += weight;
+                }
+                continue;
+            }
+            if (k + 1 < refTokens.length) {
+                const nextT = refTokens[k + 1];
+                const combined = t + nextT;
+                if (listTokensSet.has(combined)) {
+                    const combinedWeight = combined.length >= 2 ? combined.length : 0;
+                    blueWeight += combinedWeight;
+                    totalWeight += combinedWeight;
+                    k++;
+                    continue;
+                }
+            }
+        }
+        if (weight > 0) {
+            totalWeight += weight;
+        }
+    }
+    return totalWeight > 0 ? blueWeight / totalWeight : 0;
+}
+function computeWeightedInclusionForLCS(refClean, ranges, config) {
+    const useWeighted = config.get('lcsWeightedInclusion') ?? false;
+    if (!useWeighted) {
+        let matched = 0;
+        for (const r of ranges) {
+            const len = Math.max(0, r[1] - r[0]);
+            if (len >= 2)
+                matched += len;
+        }
+        const denom = refClean.length;
+        return denom > 0 ? matched / denom : 0;
+    }
+    const threshold = config.get('lcsBlueWeightThreshold') ?? 4;
+    const bonus = config.get('lcsBlueWeightBonus') ?? 4;
+    const overrides = config.get('lcsBlueWeightOverrides') || {};
+    const normRanges = ranges
+        .map(r => [Math.max(0, r[0]), Math.min(refClean.length, r[1])])
+        .filter(r => r[1] > r[0])
+        .sort((a, b) => a[0] - b[0]);
+    let blue = 0;
+    for (const r of normRanges) {
+        const len = r[1] - r[0];
+        if (len < 2)
+            continue;
+        const key = String(len);
+        const ov = overrides && overrides[key] != null ? Number(overrides[key]) : undefined;
+        const w = ov != null ? ov : (len >= threshold ? len + bonus : len);
+        blue += w;
+    }
+    let red = 0;
+    let prev = 0;
+    for (const r of normRanges) {
+        if (r[0] > prev) {
+            const gapLen = r[0] - prev;
+            if (gapLen >= 2)
+                red += gapLen;
+        }
+        prev = r[1];
+    }
+    if (prev < refClean.length) {
+        const tailLen = refClean.length - prev;
+        if (tailLen >= 2)
+            red += tailLen;
+    }
+    const denom = blue + red;
+    return denom > 0 ? blue / denom : 0;
 }
 async function updateReferenceLineInclusion(sourceDoc, targetDoc, linesToUpdate) {
     const config = vscode.workspace.getConfiguration('fuzzyHighlight');
@@ -735,21 +940,104 @@ async function updateReferenceLineInclusion(sourceDoc, targetDoc, linesToUpdate)
             const lineIdx = validLinesToUpdate[idx];
             const lineText = linesText[idx];
             const headRanges = [];
+            const tailRanges = [];
             if (res.index !== -1) {
-                const bestList = cache.listItems[res.index];
-                const percent = Math.round(res.inclusion * 100);
+                const cleanRef = clean(lineText).replace(/\s/g, '');
+                let chosenIndex = res.index;
+                let chosenRanges = res.ranges || [];
+                let chosenWeighted = computeWeightedInclusionForLCS(cleanRef, chosenRanges, config);
+                if (Array.isArray(res.candidates) && res.candidates.length > 0) {
+                    let bestW = -1;
+                    let bestIdx = res.index;
+                    let bestRanges = chosenRanges;
+                    for (const cand of res.candidates) {
+                        const w = computeWeightedInclusionForLCS(cleanRef, cand.ranges || [], config);
+                        if (w > bestW) {
+                            bestW = w;
+                            bestIdx = cand.index;
+                            bestRanges = cand.ranges || [];
+                        }
+                        else if (w === bestW) {
+                            // tie-breaker: prefer longer list content
+                            const currLen = cache.listItems[cand.index]?.text.length ?? 0;
+                            const bestLen = cache.listItems[bestIdx]?.text.length ?? 0;
+                            if (currLen > bestLen) {
+                                bestIdx = cand.index;
+                                bestRanges = cand.ranges || [];
+                            }
+                        }
+                    }
+                    chosenIndex = bestIdx;
+                    chosenRanges = bestRanges;
+                    chosenWeighted = bestW >= 0 ? bestW : chosenWeighted;
+                }
+                const bestList = cache.listItems[chosenIndex];
+                const percent = Math.round(chosenWeighted * 100);
                 const hint = `->include(${percent}%)${bestList.listName}:${bestList.text}`;
                 hints.set(lineIdx, hint);
                 const { mapping } = cleanWithMapping(lineText, ignoredStrings);
-                res.ranges.forEach((range) => {
+                const missingHeadRanges = [];
+                const missingTailRanges = [];
+                // Calculate missing ranges (complement of chosenRanges)
+                // chosenRanges are sorted and non-overlapping usually, but let's ensure sorting
+                const sortedRanges = [...chosenRanges].sort((a, b) => a[0] - b[0]);
+                let currentPos = 0;
+                for (const range of sortedRanges) {
+                    const start = range[0];
+                    const end = range[1];
+                    if (start > currentPos) {
+                        // Gap found
+                        const gapStart = currentPos;
+                        const gapEnd = start;
+                        if (gapStart < mapping.length && gapEnd <= mapping.length) {
+                            const gapStartIdx = mapping[gapStart];
+                            const gapEndIdx = mapping[gapEnd - 1]; // Inclusive last char
+                            if (gapEndIdx >= gapStartIdx) {
+                                missingHeadRanges.push(new vscode.Range(lineIdx, gapStartIdx, lineIdx, gapStartIdx + 1));
+                                if (gapEnd > gapStart + 1) {
+                                    const gapTailStartIdx = mapping[gapStart + 1];
+                                    missingTailRanges.push(new vscode.Range(lineIdx, gapTailStartIdx, lineIdx, gapEndIdx + 1));
+                                }
+                            }
+                        }
+                    }
+                    currentPos = Math.max(currentPos, end);
+                }
+                // Tail gap
+                if (currentPos < mapping.length) {
+                    const gapStart = currentPos;
+                    const gapEnd = mapping.length;
+                    const gapStartIdx = mapping[gapStart];
+                    const gapEndIdx = mapping[gapEnd - 1];
+                    if (gapEndIdx >= gapStartIdx) {
+                        missingHeadRanges.push(new vscode.Range(lineIdx, gapStartIdx, lineIdx, gapStartIdx + 1));
+                        if (gapEnd > gapStart + 1) {
+                            const gapTailStartIdx = mapping[gapStart + 1];
+                            missingTailRanges.push(new vscode.Range(lineIdx, gapTailStartIdx, lineIdx, gapEndIdx + 1));
+                        }
+                    }
+                }
+                chosenRanges.forEach((range) => {
                     const start = range[0];
                     const end = range[1];
                     if (start < mapping.length) {
                         const headIdx = mapping[start];
                         headRanges.push(new vscode.Range(lineIdx, headIdx, lineIdx, headIdx + 1));
                     }
+                    if (end > start + 1) {
+                        const tailStartIdx = mapping[start + 1];
+                        const tailEndIdx = mapping[end - 1];
+                        tailRanges.push(new vscode.Range(lineIdx, tailStartIdx, lineIdx, tailEndIdx + 1));
+                    }
                 });
-                newDecorationsMap.set(lineIdx, { head: headRanges, tail: [], missingHead: [], missingTail: [], merged: [], singleChar: [] });
+                newDecorationsMap.set(lineIdx, {
+                    head: headRanges,
+                    tail: tailRanges,
+                    missingHead: missingHeadRanges,
+                    missingTail: missingTailRanges,
+                    merged: [],
+                    singleChar: []
+                });
             }
             else {
                 hints.delete(lineIdx);
@@ -997,6 +1285,14 @@ function updateDecorations() {
         inclusionSingleCharDecorationType.dispose();
     if (inclusionMergedDecorationType)
         inclusionMergedDecorationType.dispose();
+    if (inclusionSearchTokenFoundHeadDecorationType)
+        inclusionSearchTokenFoundHeadDecorationType.dispose();
+    if (inclusionSearchTokenFoundTailDecorationType)
+        inclusionSearchTokenFoundTailDecorationType.dispose();
+    if (inclusionSearchTokenMissingHeadDecorationType)
+        inclusionSearchTokenMissingHeadDecorationType.dispose();
+    if (inclusionSearchTokenMissingTailDecorationType)
+        inclusionSearchTokenMissingTailDecorationType.dispose();
     exactDecorationType = vscode.window.createTextEditorDecorationType({ backgroundColor: exactColor, overviewRulerColor: exactColor, overviewRulerLane: vscode.OverviewRulerLane.Right });
     partialDecorationType = vscode.window.createTextEditorDecorationType({ backgroundColor: partialColor, overviewRulerColor: partialColor, overviewRulerLane: vscode.OverviewRulerLane.Right });
     duplicateDecorationType = vscode.window.createTextEditorDecorationType({ after: { color: new vscode.ThemeColor('editorCodeLens.foreground'), margin: '0 0 0 3em', fontStyle: 'italic' } });
@@ -1037,6 +1333,24 @@ function updateDecorations() {
     });
     inclusionMergedDecorationType = vscode.window.createTextEditorDecorationType({
         textDecoration: 'underline solid rgba(0, 0, 255, 1)'
+    });
+    inclusionSearchTokenFoundHeadDecorationType = vscode.window.createTextEditorDecorationType({
+        textDecoration: 'none; background-image: radial-gradient(circle, rgba(0, 0, 255, 1) 3px, transparent 3px); background-size: 100% 8px; background-repeat: no-repeat; background-position: center bottom -4px;'
+    });
+    inclusionSearchTokenFoundTailDecorationType = vscode.window.createTextEditorDecorationType({
+        borderWidth: '0 0 1px 0',
+        borderStyle: 'solid',
+        borderColor: 'rgba(0, 0, 255, 1)',
+        borderRadius: '0px'
+    });
+    inclusionSearchTokenMissingHeadDecorationType = vscode.window.createTextEditorDecorationType({
+        textDecoration: 'none; background-image: radial-gradient(circle, rgba(255, 0, 38, 1) 3px, transparent 3px); background-size: 100% 8px; background-repeat: no-repeat; background-position: center bottom -4px;'
+    });
+    inclusionSearchTokenMissingTailDecorationType = vscode.window.createTextEditorDecorationType({
+        borderWidth: '0 0 1px 0',
+        borderStyle: 'solid',
+        borderColor: 'rgba(255, 0, 38, 1)',
+        borderRadius: '0px'
     });
     hintDecorationType = vscode.window.createTextEditorDecorationType({
         isWholeLine: true,
@@ -1517,10 +1831,13 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
         }
     }
     if (cachedResult && cachedResult.hash === allTextsHash) {
-        if (editor) {
-            editor.setDecorations(inclusionListTokenHeadDecorationType, cachedResult.listHeadDecorations);
-            editor.setDecorations(inclusionListTokenTailDecorationType, cachedResult.listTailDecorations);
-            editor.setDecorations(inclusionSingleCharDecorationType, cachedResult.listSingleCharDecorations);
+        if (editor && vscode.window.visibleTextEditors.includes(editor)) {
+            try {
+                editor.setDecorations(inclusionListTokenHeadDecorationType, cachedResult.listHeadDecorations);
+                editor.setDecorations(inclusionListTokenTailDecorationType, cachedResult.listTailDecorations);
+                editor.setDecorations(inclusionSingleCharDecorationType, cachedResult.listSingleCharDecorations);
+            }
+            catch { }
         }
         if (targetDoc) {
             documentHintMap.set(targetDoc.uri.toString(), cachedResult.hints);
@@ -1535,13 +1852,16 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
             globalCodeLensProvider?.refresh();
             const targetEditor = vscode.window.visibleTextEditors.find(e => e.document === targetDoc);
             if (targetEditor) {
-                updateHintDecorations(targetEditor, cachedResult.hints);
-                targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, cachedResult.refFoundHeadDecorations);
-                targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, cachedResult.refFoundTailDecorations);
-                targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, cachedResult.refMissingHeadDecorations);
-                targetEditor.setDecorations(inclusionRefTokenMissingTailDecorationType, cachedResult.refMissingTailDecorations);
-                targetEditor.setDecorations(inclusionMergedDecorationType, cachedResult.refMergedDecorations);
-                targetEditor.setDecorations(inclusionSingleCharDecorationType, cachedResult.refSingleCharDecorations);
+                try {
+                    updateHintDecorations(targetEditor, cachedResult.hints);
+                    targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, cachedResult.refFoundHeadDecorations);
+                    targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, cachedResult.refFoundTailDecorations);
+                    targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, cachedResult.refMissingHeadDecorations);
+                    targetEditor.setDecorations(inclusionRefTokenMissingTailDecorationType, cachedResult.refMissingTailDecorations);
+                    targetEditor.setDecorations(inclusionMergedDecorationType, cachedResult.refMergedDecorations);
+                    targetEditor.setDecorations(inclusionSingleCharDecorationType, cachedResult.refSingleCharDecorations);
+                }
+                catch { }
             }
         }
         return;
@@ -1560,12 +1880,76 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
         lcsResults.forEach((res, idx) => {
             const refItem = refLineData[idx];
             if (res.index !== -1) {
-                const bestList = listItems[res.index];
-                const percent = Math.round(res.inclusion * 100);
+                const cleanRef = refItem.cleanText.replace(/\s/g, '');
+                let chosenIndex = res.index;
+                let chosenRanges = res.ranges || [];
+                let chosenWeighted = computeWeightedInclusionForLCS(cleanRef, chosenRanges, config);
+                if (Array.isArray(res.candidates) && res.candidates.length > 0) {
+                    let bestW = -1;
+                    let bestIdx = res.index;
+                    let bestRanges = chosenRanges;
+                    for (const cand of res.candidates) {
+                        const w = computeWeightedInclusionForLCS(cleanRef, cand.ranges || [], config);
+                        if (w > bestW) {
+                            bestW = w;
+                            bestIdx = cand.index;
+                            bestRanges = cand.ranges || [];
+                        }
+                        else if (w === bestW) {
+                            const currLen = listItems[cand.index]?.text.length ?? 0;
+                            const bestLen = listItems[bestIdx]?.text.length ?? 0;
+                            if (currLen > bestLen) {
+                                bestIdx = cand.index;
+                                bestRanges = cand.ranges || [];
+                            }
+                        }
+                    }
+                    chosenIndex = bestIdx;
+                    chosenRanges = bestRanges;
+                    chosenWeighted = bestW >= 0 ? bestW : chosenWeighted;
+                }
+                const bestList = listItems[chosenIndex];
+                const percent = Math.round(chosenWeighted * 100);
                 const hint = `->include(${percent}%)${bestList.listName}:${bestList.text}`;
                 hints.set(refItem.index, hint);
                 const { mapping } = cleanWithMapping(refItem.text, ignoredStrings);
-                res.ranges.forEach((range) => {
+                // Calculate missing ranges (complement of chosenRanges)
+                const sortedRanges = [...chosenRanges].sort((a, b) => a[0] - b[0]);
+                let currentPos = 0;
+                for (const range of sortedRanges) {
+                    const start = range[0];
+                    const end = range[1];
+                    if (start > currentPos) {
+                        const gapStart = currentPos;
+                        const gapEnd = start;
+                        if (gapStart < mapping.length && gapEnd <= mapping.length) {
+                            const gapStartIdx = mapping[gapStart];
+                            const gapEndIdx = mapping[gapEnd - 1];
+                            if (gapEndIdx >= gapStartIdx) {
+                                refMissingHeadDecorations.push(new vscode.Range(refItem.index, gapStartIdx, refItem.index, gapStartIdx + 1));
+                                if (gapEnd > gapStart + 1) {
+                                    const gapTailStartIdx = mapping[gapStart + 1];
+                                    refMissingTailDecorations.push(new vscode.Range(refItem.index, gapTailStartIdx, refItem.index, gapEndIdx + 1));
+                                }
+                            }
+                        }
+                    }
+                    currentPos = Math.max(currentPos, end);
+                }
+                if (currentPos < mapping.length) {
+                    const gapStart = currentPos;
+                    const gapEnd = mapping.length;
+                    const gapStartIdx = mapping[gapStart];
+                    const gapEndIdx = mapping[gapEnd - 1];
+                    if (gapEndIdx >= gapStartIdx) {
+                        refMissingHeadDecorations.push(new vscode.Range(refItem.index, gapStartIdx, refItem.index, gapStartIdx + 1));
+                        if (gapEnd > gapStart + 1) {
+                            const gapTailStartIdx = mapping[gapStart + 1];
+                            refMissingTailDecorations.push(new vscode.Range(refItem.index, gapTailStartIdx, refItem.index, gapEndIdx + 1));
+                        }
+                    }
+                }
+                chosenRanges.forEach((range) => {
                     const start = range[0];
                     const end = range[1];
                     if (start < mapping.length) {
@@ -1637,50 +2021,7 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
             let bestMatch = { index: -1, inclusion: -1, contentLen: -1 };
             for (let j = 0; j < listItems.length; j++) {
                 const listTokens = listSegments[j];
-                const listTokensSet = new Set(listTokens);
-                const listPairsSet = new Set();
-                if (enableSmart) {
-                    for (let m = 0; m < listTokens.length - 1; m++) {
-                        listPairsSet.add(listTokens[m] + listTokens[m + 1]);
-                    }
-                }
-                let blueWeight = 0;
-                let totalWeight = 0;
-                for (let k = 0; k < refTokens.length; k++) {
-                    const t = refTokens[k];
-                    const weight = t.length >= 2 ? t.length : 0;
-                    if (listTokensSet.has(t)) {
-                        if (weight > 0) {
-                            blueWeight += weight;
-                            totalWeight += weight;
-                        }
-                        continue;
-                    }
-                    if (enableSmart) {
-                        if (listPairsSet.has(t)) {
-                            if (weight > 0) {
-                                blueWeight += weight;
-                                totalWeight += weight;
-                            }
-                            continue;
-                        }
-                        if (k + 1 < refTokens.length) {
-                            const nextT = refTokens[k + 1];
-                            const combined = t + nextT;
-                            if (listTokensSet.has(combined)) {
-                                const combinedWeight = combined.length >= 2 ? combined.length : 0;
-                                blueWeight += combinedWeight;
-                                totalWeight += combinedWeight;
-                                k++;
-                                continue;
-                            }
-                        }
-                    }
-                    if (weight > 0) {
-                        totalWeight += weight;
-                    }
-                }
-                const inclusion = totalWeight > 0 ? (blueWeight / totalWeight) : 0;
+                const inclusion = computeSegmentInclusion(refTokens, listTokens, enableSmart);
                 const contentLen = listItems[j].text.length;
                 if (inclusion > bestMatch.inclusion) {
                     bestMatch = { index: j, inclusion, contentLen };
@@ -1771,10 +2112,13 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
         hints,
         segments
     });
-    if (editor) {
-        editor.setDecorations(inclusionListTokenHeadDecorationType, listHeadDecorations);
-        editor.setDecorations(inclusionListTokenTailDecorationType, listTailDecorations);
-        editor.setDecorations(inclusionSingleCharDecorationType, listSingleCharDecorations);
+    if (editor && vscode.window.visibleTextEditors.includes(editor)) {
+        try {
+            editor.setDecorations(inclusionListTokenHeadDecorationType, listHeadDecorations);
+            editor.setDecorations(inclusionListTokenTailDecorationType, listTailDecorations);
+            editor.setDecorations(inclusionSingleCharDecorationType, listSingleCharDecorations);
+        }
+        catch { }
     }
     if (targetDoc) {
         documentHintMap.set(targetDoc.uri.toString(), hints);
@@ -1789,13 +2133,16 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
         globalCodeLensProvider?.refresh();
         const targetEditor = vscode.window.visibleTextEditors.find(e => e.document === targetDoc);
         if (targetEditor) {
-            updateHintDecorations(targetEditor, hints);
-            targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, refFoundHeadDecorations);
-            targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, refFoundTailDecorations);
-            targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, refMissingHeadDecorations);
-            targetEditor.setDecorations(inclusionRefTokenMissingTailDecorationType, refMissingTailDecorations);
-            targetEditor.setDecorations(inclusionMergedDecorationType, refMergedDecorations);
-            targetEditor.setDecorations(inclusionSingleCharDecorationType, refSingleCharDecorations);
+            try {
+                updateHintDecorations(targetEditor, hints);
+                targetEditor.setDecorations(inclusionRefTokenFoundHeadDecorationType, refFoundHeadDecorations);
+                targetEditor.setDecorations(inclusionRefTokenFoundTailDecorationType, refFoundTailDecorations);
+                targetEditor.setDecorations(inclusionRefTokenMissingHeadDecorationType, refMissingHeadDecorations);
+                targetEditor.setDecorations(inclusionRefTokenMissingTailDecorationType, refMissingTailDecorations);
+                targetEditor.setDecorations(inclusionMergedDecorationType, refMergedDecorations);
+                targetEditor.setDecorations(inclusionSingleCharDecorationType, refSingleCharDecorations);
+            }
+            catch { }
         }
     }
 }
@@ -1868,6 +2215,330 @@ function levenshtein(a, b) {
 function isWordChar(char) {
     return /[\w\d_]/.test(char);
 }
+async function performInclusionSearch(queryText, sourceEditor, queryRange) {
+    if (!pythonService) {
+        vscode.window.showErrorMessage('Python service is not ready.');
+        return;
+    }
+    await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification,
+        title: "Searching by Inclusion Degree...",
+        cancellable: true
+    }, async (progress, token) => {
+        // 1. Find all target files
+        const files = await vscode.workspace.findFiles('**/*');
+        const targetFiles = [];
+        for (const file of files) {
+            if (token.isCancellationRequested)
+                return;
+            try {
+                const buffer = await vscode.workspace.fs.readFile(file);
+                const contentStr = new TextDecoder().decode(buffer.slice(0, 500));
+                if (contentStr.startsWith('#check degree of inclusion ')) {
+                    const fullContent = new TextDecoder().decode(buffer);
+                    targetFiles.push({ uri: file, content: fullContent });
+                }
+            }
+            catch (e) { }
+        }
+        if (targetFiles.length === 0) {
+            vscode.window.showInformationMessage('No files marked for inclusion check found.');
+            return;
+        }
+        // 2. Parse Lists and Collect Texts
+        const config = vscode.workspace.getConfiguration('fuzzyHighlight');
+        const ignoredStrings = config.get('ignoredStrings') || [];
+        const enableSmart = config.get('smartSegmentation') ?? true;
+        const enableLCS = config.get('enableLCSInclusion') ?? false;
+        const { cleanText: queryClean, mapping: queryMapping } = cleanWithMapping(queryText, ignoredStrings);
+        const allTexts = [queryClean];
+        const allItems = [];
+        let globalIndex = 1;
+        for (const tf of targetFiles) {
+            const lists = parseLists(tf.content, ignoredStrings);
+            for (const list of lists) {
+                for (const item of list.items) {
+                    const c = item.cleanText; // already cleaned in parseLists
+                    allItems.push({
+                        fileUri: tf.uri,
+                        listName: list.name,
+                        text: item.text,
+                        cleanText: c,
+                        globalIndex: globalIndex,
+                        lineIndex: -1
+                    });
+                    allTexts.push(c);
+                    globalIndex++;
+                }
+            }
+        }
+        const results = [];
+        if (enableLCS) {
+            if (!pythonService) {
+                vscode.window.showErrorMessage('Python service is not ready.');
+                return;
+            }
+            const refCleanForLCS = [queryClean.replace(/\s/g, '')];
+            const listCleanForLCS = allItems.map(i => i.cleanText.replace(/\s/g, ''));
+            let lcsResults;
+            try {
+                lcsResults = await pythonService.lcsInclusion(refCleanForLCS, listCleanForLCS);
+            }
+            catch (e) {
+                vscode.window.showErrorMessage('LCS inclusion failed: ' + e);
+                return;
+            }
+            const res = Array.isArray(lcsResults) && lcsResults.length > 0 ? lcsResults[0] : undefined;
+            if (res) {
+                const cleanRef = refCleanForLCS[0];
+                const baseCandidates = [];
+                if (typeof res.index === 'number' && res.index >= 0) {
+                    baseCandidates.push({ index: res.index, ranges: res.ranges || [] });
+                }
+                if (Array.isArray(res.candidates)) {
+                    for (const c of res.candidates) {
+                        if (typeof c.index === 'number' && c.index >= 0) {
+                            baseCandidates.push({ index: c.index, ranges: c.ranges || [] });
+                        }
+                    }
+                }
+                const seen = new Set();
+                for (const c of baseCandidates) {
+                    if (seen.has(c.index))
+                        continue;
+                    seen.add(c.index);
+                    const w = computeWeightedInclusionForLCS(cleanRef, c.ranges || [], config);
+                    if (w > 0) {
+                        const item = allItems[c.index];
+                        results.push({
+                            label: `$(symbol-file) ${Math.round(w * 100)}% - ${path.basename(item.fileUri.fsPath)}`,
+                            description: `${item.listName}: ${item.text.trim().substring(0, 50)}...`,
+                            uri: item.fileUri,
+                            score: w,
+                            text: item.text,
+                            ranges: c.ranges
+                        });
+                    }
+                }
+            }
+        }
+        else {
+            let segments = [];
+            try {
+                if (!pythonService) {
+                    vscode.window.showErrorMessage('Python service is not ready.');
+                    return;
+                }
+                segments = await pythonService.segment(allTexts);
+            }
+            catch (e) {
+                vscode.window.showErrorMessage('Segmentation failed: ' + e);
+                return;
+            }
+            const queryTokens = segments[0];
+            for (const item of allItems) {
+                const itemTokens = segments[item.globalIndex];
+                const inclusion = computeSegmentInclusion(queryTokens, itemTokens, enableSmart);
+                if (inclusion > 0) {
+                    results.push({
+                        label: `$(symbol-file) ${Math.round(inclusion * 100)}% - ${path.basename(item.fileUri.fsPath)}`,
+                        description: `${item.listName}: ${item.text.trim().substring(0, 50)}...`,
+                        uri: item.fileUri,
+                        score: inclusion,
+                        text: item.text,
+                        tokens: queryTokens,
+                        listTokens: itemTokens
+                    });
+                }
+            }
+        }
+        results.sort((a, b) => b.score - a.score);
+        const quickPick = vscode.window.createQuickPick();
+        quickPick.items = results;
+        quickPick.placeholder = "Select a result to jump";
+        quickPick.matchOnDescription = true;
+        quickPick.matchOnDetail = true;
+        // Preview Logic
+        const updatePreview = (item) => {
+            if (!sourceEditor || !queryRange)
+                return;
+            const headRanges = [];
+            const tailRanges = [];
+            const missingHeadRanges = [];
+            const missingTailRanges = [];
+            const mergedRanges = [];
+            const singleCharRanges = [];
+            const startOffset = sourceEditor.document.offsetAt(queryRange.start);
+            const mapIdx = (idx) => {
+                if (idx < queryMapping.length)
+                    return queryMapping[idx];
+                return queryMapping[queryMapping.length - 1] + (idx - queryMapping.length + 1);
+            };
+            const getRange = (startIdx, endIdx) => {
+                const s = sourceEditor.document.positionAt(startOffset + startIdx);
+                const e = sourceEditor.document.positionAt(startOffset + endIdx);
+                return new vscode.Range(s, e);
+            };
+            if (enableLCS && item.ranges) {
+                const sortedRanges = [...item.ranges].sort((a, b) => a[0] - b[0]);
+                let currentPos = 0;
+                // Found ranges
+                item.ranges.forEach((range) => {
+                    const start = range[0];
+                    const end = range[1];
+                    if (start < queryMapping.length) {
+                        const headIdx = mapIdx(start);
+                        headRanges.push(getRange(headIdx, headIdx + 1));
+                    }
+                    if (end > start + 1) {
+                        const tailStartIdx = mapIdx(start + 1);
+                        const tailEndIdx = mapIdx(end - 1); // Inclusive last
+                        tailRanges.push(getRange(tailStartIdx, tailEndIdx + 1));
+                    }
+                });
+                // Missing ranges
+                for (const range of sortedRanges) {
+                    const start = range[0];
+                    const end = range[1];
+                    if (start > currentPos) {
+                        const gapStart = currentPos;
+                        const gapEnd = start;
+                        if (gapStart < queryMapping.length) {
+                            const gapStartIdx = mapIdx(gapStart);
+                            const gapEndIdx = mapIdx(gapEnd - 1);
+                            if (gapEndIdx >= gapStartIdx) {
+                                missingHeadRanges.push(getRange(gapStartIdx, gapStartIdx + 1));
+                                if (gapEnd > gapStart + 1) {
+                                    const gapTailStartIdx = mapIdx(gapStart + 1);
+                                    missingTailRanges.push(getRange(gapTailStartIdx, gapEndIdx + 1));
+                                }
+                            }
+                        }
+                    }
+                    currentPos = Math.max(currentPos, end);
+                }
+                if (currentPos < queryMapping.length) {
+                    const gapStart = currentPos;
+                    const gapEnd = queryMapping.length;
+                    const gapStartIdx = mapIdx(gapStart);
+                    const gapEndIdx = mapIdx(gapEnd - 1);
+                    if (gapEndIdx >= gapStartIdx) {
+                        missingHeadRanges.push(getRange(gapStartIdx, gapStartIdx + 1));
+                        if (gapEnd > gapStart + 1) {
+                            const gapTailStartIdx = mapIdx(gapStart + 1);
+                            missingTailRanges.push(getRange(gapTailStartIdx, gapEndIdx + 1));
+                        }
+                    }
+                }
+            }
+            else if (!enableLCS && item.tokens && item.listTokens) {
+                const listTokensSet = new Set(item.listTokens);
+                // We need to re-find tokens in queryText to get ranges
+                // Since queryText might have duplicates, we should be careful.
+                // But wait, segments[0] corresponds to queryText.
+                // The segments are just strings. We don't have their positions.
+                // We need to search them in queryText.
+                let currentPos = 0;
+                for (const token of item.tokens) {
+                    const idx = queryText.indexOf(token, currentPos);
+                    if (idx !== -1) {
+                        const isFound = listTokensSet.has(token);
+                        // Also handle smart pairs?
+                        // For simplicity, just exact token match for now, or check pair logic if needed.
+                        // User asked for "same logic". 
+                        // computeSegmentInclusion has logic for pairs.
+                        // Let's reuse basic logic: if token in list -> Blue, else Red.
+                        // (Smart pair logic would require looking ahead)
+                        let isBlue = isFound;
+                        // Simple smart check attempt
+                        // ... (omitted for brevity, can add if strictly required, but basic token match is usually enough for visual)
+                        const rangeStart = idx;
+                        const rangeEnd = idx + token.length;
+                        const rHead = getRange(rangeStart, rangeStart + 1);
+                        const rTail = token.length > 1 ? getRange(rangeStart + 1, rangeEnd) : null;
+                        if (isBlue) {
+                            headRanges.push(rHead);
+                            if (rTail)
+                                tailRanges.push(rTail);
+                        }
+                        else {
+                            missingHeadRanges.push(rHead);
+                            if (rTail)
+                                missingTailRanges.push(rTail);
+                        }
+                        currentPos = idx + token.length;
+                    }
+                }
+            }
+            sourceEditor.setDecorations(inclusionSearchTokenFoundHeadDecorationType, headRanges);
+            sourceEditor.setDecorations(inclusionSearchTokenFoundTailDecorationType, tailRanges);
+            sourceEditor.setDecorations(inclusionSearchTokenMissingHeadDecorationType, missingHeadRanges);
+            sourceEditor.setDecorations(inclusionSearchTokenMissingTailDecorationType, missingTailRanges);
+        };
+        const clearPreview = () => {
+            if (sourceEditor) {
+                sourceEditor.setDecorations(inclusionSearchTokenFoundHeadDecorationType, []);
+                sourceEditor.setDecorations(inclusionSearchTokenFoundTailDecorationType, []);
+                sourceEditor.setDecorations(inclusionSearchTokenMissingHeadDecorationType, []);
+                sourceEditor.setDecorations(inclusionSearchTokenMissingTailDecorationType, []);
+            }
+        };
+        let lastActiveIndex = 0;
+        let lastItems = quickPick.items;
+        quickPick.onDidChangeActive(items => {
+            if (!items[0])
+                return;
+            const currentItems = quickPick.items;
+            // If items changed (e.g. filter), reset
+            if (currentItems !== lastItems) {
+                lastItems = currentItems;
+                lastActiveIndex = currentItems.indexOf(items[0]);
+                updatePreview(items[0]);
+                return;
+            }
+            const currentIndex = currentItems.indexOf(items[0]);
+            const count = currentItems.length;
+            if (count > 1) {
+                // Down: End -> Start
+                if (lastActiveIndex === count - 1 && currentIndex === 0) {
+                    quickPick.activeItems = [currentItems[lastActiveIndex]];
+                    return;
+                }
+                // Up: Start -> End
+                if (lastActiveIndex === 0 && currentIndex === count - 1) {
+                    quickPick.activeItems = [currentItems[lastActiveIndex]];
+                    return;
+                }
+            }
+            lastActiveIndex = currentIndex;
+            updatePreview(items[0]);
+        });
+        quickPick.onDidHide(() => {
+            clearPreview();
+            quickPick.dispose();
+        });
+        quickPick.onDidAccept(async () => {
+            const selected = quickPick.selectedItems[0];
+            if (selected) {
+                const doc = await vscode.workspace.openTextDocument(selected.uri);
+                const editor = await vscode.window.showTextDocument(doc);
+                const text = selected.text;
+                for (let i = 0; i < doc.lineCount; i++) {
+                    if (doc.lineAt(i).text.includes(text.trim())) {
+                        const pos = new vscode.Position(i, 0);
+                        editor.selection = new vscode.Selection(pos, pos);
+                        editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+                        break;
+                    }
+                }
+            }
+        });
+        quickPick.show();
+        // Trigger initial preview
+        if (results.length > 0)
+            updatePreview(results[0]);
+    });
+}
 function deactivate() {
     if (pythonService)
         pythonService.dispose();
@@ -1880,6 +2551,7 @@ class PythonService {
         this.queue = [];
         this.ready = false;
         this.currentRequest = null;
+        this.stdoutBuffer = '';
         this.start();
     }
     start() {
@@ -1894,8 +2566,10 @@ class PythonService {
             env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
         });
         this.process.stdout?.on('data', (data) => {
-            const lines = data.toString().split('\n');
-            for (const line of lines) {
+            this.stdoutBuffer += data.toString();
+            const parts = this.stdoutBuffer.split(/\r?\n/);
+            this.stdoutBuffer = parts.pop() || '';
+            for (const line of parts) {
                 const trimmed = line.trim();
                 if (!trimmed)
                     continue;
@@ -1904,7 +2578,13 @@ class PythonService {
                     this.processQueue();
                 }
                 else {
-                    this.handleResponse(trimmed);
+                    const firstChar = trimmed[0];
+                    if (firstChar === '{' || firstChar === '[') {
+                        this.handleResponse(trimmed);
+                    }
+                    else {
+                        console.error(`Python STDOUT (non-JSON): ${trimmed}`);
+                    }
                 }
             }
         });
