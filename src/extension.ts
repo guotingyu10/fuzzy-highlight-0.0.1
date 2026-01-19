@@ -2638,16 +2638,34 @@ class PythonService {
     }
 
     start() {
-        const fixedPath = 'd:\\a01\\!!!\\vscode-search-plugin\\vscode-pkuseg-python\\segment_api.py';
-        let pythonScript = fixedPath;
-        if (!fs.existsSync(pythonScript)) {
-            pythonScript = path.join(this.context.extensionPath, 'vscode-pkuseg-python', 'segment_api.py');
-        }
+        const pythonScript = path.join(this.context.extensionPath, 'vscode-pkuseg-python', 'segment_api.py');
 
         const scriptDir = path.dirname(pythonScript);
-        this.process = cp.spawn('python', [pythonScript], {
+        const embeddedPython = path.join(this.context.extensionPath, 'vscode-pkuseg-python', 'python', 'python.exe');
+        const candidates = [embeddedPython, 'D:\\a03\\miniconda\\python.exe', 'python'];
+        let pythonExe = 'python';
+        if (!fs.existsSync(embeddedPython)) {
+            vscode.window.showErrorMessage(
+                `未找到内置 Python: ${embeddedPython}。将尝试使用系统 Python。请将便携式 Python 放置到该路径后重启扩展。`,
+                '打开扩展文件夹'
+            ).then(sel => {
+                if (sel === '打开扩展文件夹') {
+                    const targetDir = path.join(this.context.extensionPath, 'vscode-pkuseg-python', 'python');
+                    vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(targetDir));
+                }
+            });
+        }
+        for (const p of candidates) {
+            if (fs.existsSync(p)) { pythonExe = p; break; }
+        }
+        this.process = cp.spawn(pythonExe, [pythonScript], {
             cwd: scriptDir,
-            env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+            env: { 
+                ...process.env, 
+                PYTHONIOENCODING: 'utf-8',
+                PYTHONHOME: path.dirname(pythonExe),
+                PATH: `${path.dirname(pythonExe)}${path.delimiter}${process.env.PATH || ''}`
+            }
         });
         
         this.process.stdout?.on('data', (data) => {

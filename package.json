@@ -11,6 +11,10 @@
   "engines": {
     "vscode": "^1.75.0"
   },
+  "files": [
+    "out/**",
+    "vscode-pkuseg-python/**"
+  ],
   "categories": [
     "Other"
   ],
@@ -234,5 +238,4 @@
     "@types/node": "16.x",
     "typescript": "^4.9.0"
   }
-  
 }
