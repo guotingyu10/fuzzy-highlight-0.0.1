@@ -173,13 +173,10 @@
           "default": 2,
           "description": "Minimum length of selection to trigger highlight."
         },
-        "fuzzyHighlight.ignoredStrings": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [],
-          "description": "Array of strings to ignore when comparing lines for duplicates."
+        "fuzzyHighlight.ignoredString": {
+          "type": "string",
+          "default": "{1234567890,.<>()/?;:\"'[]{}-_+=。，？！、；：‘’《》·（）}",
+          "description": "String of characters to ignore. Each character in this string will be treated as an ignored character."
         },
         "fuzzyHighlight.smartSegmentation": {
           "type": "boolean",
@@ -224,6 +221,11 @@
           "type": "object",
           "default": {},
           "description": "Overrides for specific blue word lengths, e.g. {\"4\":8}."
+        },
+        "fuzzyHighlight.enableNotifications": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable popup and status notifications from the extension."
         }
       }
     }
@@ -233,6 +235,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./"
   },
+  "dependencies": {},
   "devDependencies": {
     "@types/vscode": "^1.75.0",
     "@types/node": "16.x",

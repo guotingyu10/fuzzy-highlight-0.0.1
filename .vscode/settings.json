@@ -1,7 +1,5 @@
 {
-    "python.defaultInterpreterPath": "D:\\a03\\miniconda\\python.exe",
-
-
-
-    "webview.experimental.useIsolatedWorld": false
+  "files.associations": {
+    "**/.vscode/ignore.json": "plaintext"
+  }
 }
