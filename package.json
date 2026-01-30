@@ -200,7 +200,7 @@
         "fuzzyHighlight.commentSymbol": {
           "type": "string",
           "default": "//",
-          "description": "Symbol to identify comment lines in reference.txt. Lines starting with this symbol will be ignored."
+          "description": "Symbol to identify comments in reference.txt. Content after this symbol will be ignored."
         },
         "fuzzyHighlight.lcsWeightedInclusion": {
           "type": "boolean",

@@ -6,6 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const cp = require("child_process");
 const os = require("os");
+const synclist_1 = require("./synclist");
 let exactDecorationType;
 let partialDecorationType;
 let duplicateDecorationType;
@@ -73,6 +74,7 @@ function getIgnoredStrings() {
     return config.get('ignoredStrings', []);
 }
 function activate(context) {
+    new synclist_1.SynclistManager(context);
     pythonService = new PythonService(context);
     updateDecorations();
     vscode.workspace.textDocuments.forEach(doc => updateInclusionCheckFlagForDocument(doc));
@@ -931,8 +933,12 @@ async function updateReferenceLineInclusion(sourceDoc, targetDoc, linesToUpdate)
     const validLinesToUpdate = [];
     for (const lineIdx of linesToUpdate) {
         if (lineIdx < targetDoc.lineCount) {
-            const text = targetDoc.lineAt(lineIdx).text;
-            if (!text.trim().startsWith(commentSymbol)) {
+            let text = targetDoc.lineAt(lineIdx).text;
+            const commentIdx = text.indexOf(commentSymbol);
+            if (commentIdx !== -1) {
+                text = text.substring(0, commentIdx);
+            }
+            if (text.trim().length > 0) {
                 linesText.push(text);
                 validLinesToUpdate.push(lineIdx);
             }
@@ -1895,10 +1901,15 @@ async function updateInclusionCheck(sourceDocOrEditor, targetFilename, forcedRef
     });
     const refLineData = [];
     refLines.forEach((line, idx) => {
-        if (line.trim().startsWith(commentSymbol))
+        let content = line;
+        const commentIdx = line.indexOf(commentSymbol);
+        if (commentIdx !== -1) {
+            content = line.substring(0, commentIdx);
+        }
+        if (content.trim().length === 0)
             return;
-        const c = clean(line);
-        refLineData.push({ index: idx, text: line, cleanText: c });
+        const c = clean(content);
+        refLineData.push({ index: idx, text: content, cleanText: c });
         allTexts.push(c);
     });
     if (allTexts.length === 0)
@@ -2402,7 +2413,12 @@ async function performInclusionSearch(queryText, sourceEditor, queryRange) {
         const ignoredStrings = getIgnoredStrings();
         const enableSmart = config.get('smartSegmentation') ?? true;
         const enableLCS = config.get('enableLCSInclusion') ?? false;
-        const { cleanText: queryClean, mapping: queryMapping } = cleanWithMapping(queryText, ignoredStrings);
+        const commentSymbol = config.get('commentSymbol') || '//';
+        let queryContent = queryText;
+        const qCommentIdx = queryText.indexOf(commentSymbol);
+        if (qCommentIdx !== -1)
+            queryContent = queryText.substring(0, qCommentIdx);
+        const { cleanText: queryClean, mapping: queryMapping } = cleanWithMapping(queryContent, ignoredStrings);
         const allTexts = [queryClean];
         const allItems = [];
         let globalIndex = 1;

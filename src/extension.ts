@@ -6,6 +6,7 @@ import * as path from 'path';
 
 import * as cp from 'child_process';
 import * as os from 'os';
+import { SynclistManager } from './synclist';
 
 let exactDecorationType: vscode.TextEditorDecorationType;
 let partialDecorationType: vscode.TextEditorDecorationType;
@@ -89,6 +90,7 @@ function getIgnoredStrings(): string[] {
 }
 
 export function activate(context: vscode.ExtensionContext) {
+    new SynclistManager(context);
     pythonService = new PythonService(context);
     updateDecorations();
 
@@ -1005,8 +1007,12 @@ async function updateReferenceLineInclusion(sourceDoc: vscode.TextDocument, targ
     const validLinesToUpdate: number[] = [];
     for(const lineIdx of linesToUpdate) {
         if(lineIdx < targetDoc.lineCount) {
-             const text = targetDoc.lineAt(lineIdx).text;
-             if (!text.trim().startsWith(commentSymbol)) {
+             let text = targetDoc.lineAt(lineIdx).text;
+             const commentIdx = text.indexOf(commentSymbol);
+             if (commentIdx !== -1) {
+                 text = text.substring(0, commentIdx);
+             }
+             if (text.trim().length > 0) {
                  linesText.push(text);
                  validLinesToUpdate.push(lineIdx);
              }
@@ -1963,9 +1969,15 @@ async function updateInclusionCheck(sourceDocOrEditor: vscode.TextEditor | vscod
     });
     const refLineData: { index: number, text: string, cleanText: string }[] = [];
     refLines.forEach((line, idx) => {
-        if (line.trim().startsWith(commentSymbol)) return;
-        const c = clean(line);
-        refLineData.push({ index: idx, text: line, cleanText: c });
+        let content = line;
+        const commentIdx = line.indexOf(commentSymbol);
+        if (commentIdx !== -1) {
+            content = line.substring(0, commentIdx);
+        }
+        if (content.trim().length === 0) return;
+
+        const c = clean(content);
+        refLineData.push({ index: idx, text: content, cleanText: c });
         allTexts.push(c);
     });
     if (allTexts.length === 0) return;
@@ -2472,7 +2484,12 @@ async function performInclusionSearch(queryText: string, sourceEditor?: vscode.T
         const enableSmart = config.get<boolean>('smartSegmentation') ?? true;
         const enableLCS = config.get<boolean>('enableLCSInclusion') ?? false;
         
-        const { cleanText: queryClean, mapping: queryMapping } = cleanWithMapping(queryText, ignoredStrings);
+        const commentSymbol = config.get<string>('commentSymbol') || '//';
+        let queryContent = queryText;
+        const qCommentIdx = queryText.indexOf(commentSymbol);
+        if (qCommentIdx !== -1) queryContent = queryText.substring(0, qCommentIdx);
+
+        const { cleanText: queryClean, mapping: queryMapping } = cleanWithMapping(queryContent, ignoredStrings);
         
         const allTexts: string[] = [queryClean];
         const allItems: { fileUri: vscode.Uri, listName: string, text: string, cleanText: string, globalIndex: number, lineIndex: number }[] = [];
