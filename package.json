@@ -7,10 +7,7 @@
     "type": "git",
     "url": "https://github.com/local/fuzzy-highlight"
   },
-  "version": "0.0.2",
-  "engines": {
-    "vscode": "^1.75.0"
-  },
+  "version": "0.0.5",
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -57,6 +54,11 @@
       }
     },
     "commands": [
+      {
+        "command": "fuzzy-highlight.switchSynclistMode",
+        "title": "Switch Synclist Mode",
+        "category": "Fuzzy Highlight"
+      },
       {
         "command": "fuzzy-highlight.openCustomEditor",
         "title": "Open with Custom Editor"
@@ -111,7 +113,7 @@
         "command": "fuzzy-highlight.jumpToSource",
         "key": "alt+enter",
         "mac": "opt+enter",
-        "when": "editorTextFocus"
+        "when": "editorTextFocus && fuzzyHighlight.active"
       }
     ],
     "menus": {
@@ -152,6 +154,12 @@
     "configuration": {
       "title": "Fuzzy Highlight",
       "properties": {
+        "fuzzyHighlight.synclistMode": {
+          "type": "string",
+          "enum": ["strict", "bidirectional"],
+          "default": "strict",
+          "description": "Mode for Synclist synchronization: 'strict' (master file only) or 'bidirectional' (any file)."
+        },
         "fuzzyHighlight.exactMatchColor": {
           "type": "string",
           "default": "rgba(255, 215, 0, 0.4)",

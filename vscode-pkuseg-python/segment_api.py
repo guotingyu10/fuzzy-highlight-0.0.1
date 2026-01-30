@@ -5,7 +5,12 @@ import difflib
 
 # Add the current directory to sys.path so we can find pkuseg
 current_dir = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(current_dir)
+# sys.path.append(os.path.join(current_dir, 'pkuseg-python'))
+target_path = r'D:\a01\!!!\vscode-search-plugin\vscode-pkuseg-python\pkuseg-python'
+if os.path.exists(target_path):
+    sys.path.append(target_path)
+else:
+    sys.path.append(os.path.join(current_dir, 'pkuseg-python'))
 
 try:
     import pkuseg

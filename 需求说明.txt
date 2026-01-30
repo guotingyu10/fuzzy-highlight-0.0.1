@@ -236,8 +236,41 @@ synclist2其他内容2不同步
 
 
 
+添加新模式
+通过quick pick设置
+将同步设置为仅可从文件
+#check degree of inclusion reference.txt 
+进行编辑,其他文件内的synclist不可编辑
+在其他文件内的同步内容按下alt+enter可以跳转到文件#check degree of inclusion reference.txt 再次按下alt+enter可以跳转回去;
+
+将在synclist的某一内容行按下alt+enter改为
+跳转到#check degree of inclusion reference.txt文件的具体的内容行
+
+
+在严格模式下如果其他文本内的synclist与#check degree of inclusion reference.txt中的synclist有内容不一致,立刻将#check degree of inclusion reference.txt中的synclist覆盖此synclist
+
+解决在Mark as reference.txt的文档中的划线的行(检查包含度的行,除synclist和带有//以外的行)按下alt+enter没有跳转到synclist具体的行的问题;
+
+
+没有实现在划线行跳转到synclist中具体的内容行而是跳转到了//synclist(职业道德){
+
+分析打包后在划线行无法跳转到synclist具体的行,在Extension Development可以跳转到具体行的原因
+
+
+sys.path.append(os.path.join(current_dir, 'pkuseg-python'))
+能否将其修改为直接加载D:\a01\!!!\vscode-search-plugin\vscode-pkuseg-python\pkuseg-python
+下的python库
 
 
 
+当一行在synclist内部时不要改变跳转逻辑
+实现一行在synclist内部还是外部都有一样的跳转效果;
+跳转到include信息提示的行;
+
+
+
+
+同步列表内部的划线行没有正确跳转到源内容行，而是同步列表的头部。
+同步列表外部的划线行无法跳转
 
 

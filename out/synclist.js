@@ -7,6 +7,11 @@ const path = require("path");
 class SynclistManager {
     constructor(context) {
         this.isSyncing = false;
+        this.mode = 'strict';
+        this.masterFileCache = new Map();
+        // Initialize mode from configuration
+        const config = vscode.workspace.getConfiguration('fuzzyHighlight');
+        this.mode = config.get('synclistMode', 'strict');
         this.headerDecorationType = vscode.window.createTextEditorDecorationType({
             after: {
                 color: new vscode.ThemeColor('editorCodeLens.foreground'),
@@ -17,6 +22,9 @@ class SynclistManager {
             color: 'red',
             rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed
         });
+        context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc => {
+            this.ensureStrictConsistency(doc);
+        }));
         context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(this.onDidSaveTextDocument, this));
         context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor => {
             if (editor)
@@ -25,17 +33,173 @@ class SynclistManager {
         context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(e => {
             if (vscode.window.activeTextEditor && e.document === vscode.window.activeTextEditor.document) {
                 this.updateDecorations(vscode.window.activeTextEditor);
+                // In strict mode, if slave file is edited, we might need to revert/overwrite
+                // But doing it on every keystroke is aggressive and expensive.
+                // However, requirement says "immediately overwrite".
+                // We'll use a debounce or check if we should enforce.
+                // For now, let's trigger consistency check if it's a slave file in strict mode.
+                if (this.mode === 'strict' && !this.isMasterFile(e.document) && !this.isSyncing) {
+                    // We can't await here easily.
+                    // Debounce this?
+                    this.debouncedConsistencyCheck(e.document);
+                }
             }
         }));
         if (vscode.window.activeTextEditor) {
             this.updateDecorations(vscode.window.activeTextEditor);
         }
     }
+    setMode(mode) {
+        this.mode = mode;
+        vscode.workspace.getConfiguration('fuzzyHighlight').update('synclistMode', mode, vscode.ConfigurationTarget.Global);
+        vscode.window.showInformationMessage(`Synclist mode set to: ${mode}`);
+    }
+    getMode() {
+        return this.mode;
+    }
+    debouncedConsistencyCheck(doc) {
+        if (this.debounceTimer)
+            clearTimeout(this.debounceTimer);
+        this.debounceTimer = setTimeout(() => {
+            this.ensureStrictConsistency(doc);
+        }, 500); // 500ms delay
+    }
+    async findMasterFile(dir) {
+        // Check cache first
+        if (this.masterFileCache.has(dir)) {
+            const cachedPath = this.masterFileCache.get(dir);
+            try {
+                await fs.promises.access(cachedPath);
+                return cachedPath;
+            }
+            catch {
+                this.masterFileCache.delete(dir);
+            }
+        }
+        try {
+            const files = await fs.promises.readdir(dir);
+            for (const file of files) {
+                const filePath = path.join(dir, file);
+                try {
+                    const stat = await fs.promises.stat(filePath);
+                    if (!stat.isFile())
+                        continue;
+                    const fd = await fs.promises.open(filePath, 'r');
+                    const buffer = Buffer.alloc(100);
+                    const { bytesRead } = await fd.read(buffer, 0, 100, 0);
+                    await fd.close();
+                    if (bytesRead > 0) {
+                        const firstLine = buffer.toString('utf8').split(/\r?\n/)[0].trim();
+                        if (firstLine.startsWith('#check degree of inclusion ')) {
+                            this.masterFileCache.set(dir, filePath);
+                            return filePath;
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch (e) {
+            console.error('Error finding master file:', e);
+        }
+        return undefined;
+    }
+    async ensureStrictConsistency(doc) {
+        if (this.isSyncing)
+            return;
+        if (this.mode !== 'strict')
+            return;
+        if (doc.uri.scheme !== 'file')
+            return;
+        if (this.isMasterFile(doc))
+            return;
+        // Check if this file has any synclists
+        const slaveBlocks = this.parseSynclists(doc.getText());
+        if (slaveBlocks.length === 0)
+            return;
+        // Find master file
+        const dir = path.dirname(doc.uri.fsPath);
+        const masterPath = await this.findMasterFile(dir);
+        if (!masterPath)
+            return;
+        try {
+            const masterContent = await fs.promises.readFile(masterPath, 'utf-8');
+            const masterBlocks = this.parseSynclists(masterContent);
+            const validMasterBlocks = masterBlocks.filter(b => b.name);
+            // Check if any slave block needs update
+            // We can just run processSync. It will return original content if no changes needed.
+            // But processSync expects targetBlocks and sourceBlocks.
+            // Here target is slave (doc), source is master.
+            // Filter slave blocks that match master blocks
+            const relevantSlaveBlocks = slaveBlocks.filter(sb => validMasterBlocks.some(mb => mb.name === sb.name));
+            if (relevantSlaveBlocks.length === 0)
+                return;
+            const currentContent = doc.getText();
+            const newContent = this.processSync(currentContent, relevantSlaveBlocks, validMasterBlocks);
+            if (newContent !== currentContent) {
+                this.isSyncing = true;
+                const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(currentContent.length));
+                const edit = new vscode.WorkspaceEdit();
+                edit.replace(doc.uri, fullRange, newContent);
+                await vscode.workspace.applyEdit(edit);
+                // Save it? Requirement says "overwrite".
+                // If we applyEdit, it's in dirty state.
+                // If we want to enforce it on disk, we should save.
+                // But user might be typing. Saving might disrupt?
+                // "Immediately overwrite" usually means the file content should change.
+                // Let's save it to be "Strict".
+                await doc.save();
+                vscode.window.showInformationMessage(`Strict Mode: Synclists in "${path.basename(doc.fileName)}" have been synced with Master.`);
+            }
+        }
+        catch (e) {
+            console.error('Consistency check error:', e);
+        }
+        finally {
+            this.isSyncing = false;
+        }
+    }
+    isMasterFile(doc) {
+        if (doc.lineCount === 0)
+            return false;
+        const firstLine = doc.lineAt(0).text.trim();
+        return firstLine.startsWith('#check degree of inclusion ');
+    }
+    checkReadOnlyEdit(e) {
+        if (this.isSyncing)
+            return;
+        if (this.mode === 'bidirectional')
+            return; // Allow editing in bidirectional mode
+        if (this.isMasterFile(e.document))
+            return;
+        // Check if any change touches a synclist content line
+        const blocks = this.parseSynclists(e.document.getText());
+        if (blocks.length === 0)
+            return;
+        // Note: checking strictly against old content is hard without caching old state.
+        // We will just warn if they are typing inside a synclist block.
+        // A better heuristic: if the change range intersects with any synclist block.
+        for (const change of e.contentChanges) {
+            const range = change.range;
+            for (const block of blocks) {
+                if (range.start.line >= block.headerLine && range.end.line <= block.endLine) {
+                    // Check if they are editing a content line (starts with //)
+                    // or if they are adding a new line that looks like content?
+                    // The requirement says "不可编辑" (not editable).
+                    // We'll show a warning message.
+                    vscode.window.showWarningMessage(`Warning: Synclist "${block.name}" is managed by the master file. Your changes will be overwritten.`);
+                    return; // Warn once per edit
+                }
+            }
+        }
+    }
     async onDidSaveTextDocument(doc) {
         if (this.isSyncing)
             return;
-        // Basic check to avoid processing unrelated files
         if (doc.uri.scheme !== 'file')
+            return;
+        // In strict mode, only sync FROM master file
+        if (this.mode === 'strict' && !this.isMasterFile(doc))
             return;
         const synclists = this.parseSynclists(doc.getText());
         if (synclists.length === 0)
@@ -49,7 +213,6 @@ class SynclistManager {
         }
         finally {
             this.isSyncing = false;
-            // Update decorations to reflect new counts if needed
             if (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document === doc) {
                 this.updateDecorations(vscode.window.activeTextEditor);
             }
@@ -75,13 +238,15 @@ class SynclistManager {
                         items.push({
                             isContent: true,
                             text: lines[i],
-                            content: line.substring(2) // Content after //
+                            content: line.substring(2),
+                            line: i
                         });
                     }
                     else {
                         items.push({
                             isContent: false,
-                            text: lines[i]
+                            text: lines[i],
+                            line: i
                         });
                     }
                 }
@@ -318,4 +483,5 @@ class SynclistManager {
     }
 }
 exports.SynclistManager = SynclistManager;
+SynclistManager.JUMP_HISTORY_KEY = 'synclistJumpHistory';
 //# sourceMappingURL=synclist.js.map

@@ -33,6 +33,7 @@ let duplicateCheckTimeout;
 let isDuplicateCheckEnabled = false;
 const inclusionCheckFileCache = new Map();
 const inclusionDecorationEmitter = new vscode.EventEmitter();
+let synclistManager;
 class InclusionFileDecorationProvider {
     constructor() {
         this.onDidChangeFileDecorations = inclusionDecorationEmitter.event;
@@ -74,10 +75,21 @@ function getIgnoredStrings() {
     return config.get('ignoredStrings', []);
 }
 function activate(context) {
-    new synclist_1.SynclistManager(context);
+    vscode.commands.executeCommand('setContext', 'fuzzyHighlight.active', true);
+    synclistManager = new synclist_1.SynclistManager(context);
     pythonService = new PythonService(context);
     updateDecorations();
     vscode.workspace.textDocuments.forEach(doc => updateInclusionCheckFlagForDocument(doc));
+    context.subscriptions.push(vscode.commands.registerCommand('fuzzy-highlight.switchSynclistMode', async () => {
+        const modes = ['strict', 'bidirectional'];
+        const current = synclistManager.getMode();
+        const selection = await vscode.window.showQuickPick(modes, {
+            placeHolder: `Select Synclist Mode (Current: ${current})`
+        });
+        if (selection) {
+            synclistManager.setMode(selection);
+        }
+    }));
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
         if (e.affectsConfiguration('fuzzyHighlight')) {
             updateDecorations();
@@ -227,6 +239,177 @@ function activate(context) {
         const editor = vscode.window.activeTextEditor;
         if (!editor)
             return;
+        // 0. Check for Inclusion Hints (Priority 1)
+        let hints = documentHintMap.get(editor.document.uri.toString());
+        if (!hints)
+            hints = documentRawHintMap.get(editor.document.uri.toString());
+        const lineIdx = editor.selection.active.line;
+        if (hints && hints.has(lineIdx)) {
+            const hintText = hints.get(lineIdx);
+            if (hintText.startsWith('->include')) {
+                const match = hintText.match(/^->include\(\d+%\)\s*(.*?):(.*)$/);
+                if (match) {
+                    const listName = match[1];
+                    const content = match[2];
+                    const checkDocument = async (doc) => {
+                        const config = vscode.workspace.getConfiguration('fuzzyHighlight');
+                        const ignoredStrings = getIgnoredStrings();
+                        const clean = (s) => {
+                            let res = s;
+                            for (const ignored of ignoredStrings)
+                                res = res.split(ignored).join('');
+                            return res.replace(/\s/g, '');
+                        };
+                        const targetClean = clean(content);
+                        const synclistBlocks = synclistManager.parseSynclists(doc.getText());
+                        const targetBlock = listName ? synclistBlocks.find((b) => b.name === listName) : undefined;
+                        if (targetBlock) {
+                            for (const item of targetBlock.items) {
+                                if (!item.isContent)
+                                    continue;
+                                const contentClean = clean(item.content || '');
+                                if (contentClean === targetClean) {
+                                    await jumpToLine(doc, item.line);
+                                    return true;
+                                }
+                            }
+                        }
+                        for (let i = 0; i < doc.lineCount; i++) {
+                            const line = doc.lineAt(i);
+                            if (line.text.includes('->include') || line.text.trim().startsWith('//'))
+                                continue;
+                            let lineTextToClean = line.text;
+                            const block = synclistBlocks.find((b) => i >= b.headerLine && i <= b.endLine);
+                            if (block) {
+                                const item = block.items.find((it) => it.line === i);
+                                if (item && item.isContent && item.content) {
+                                    lineTextToClean = item.content;
+                                }
+                            }
+                            const lineClean = clean(lineTextToClean);
+                            if (lineClean === targetClean) {
+                                await jumpToLine(doc, i);
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+                    const documents = vscode.workspace.textDocuments;
+                    for (const doc of documents) {
+                        if (doc.lineCount === 0)
+                            continue;
+                        const firstLine = doc.lineAt(0).text.trim();
+                        if (firstLine.startsWith('#check degree of inclusion ')) {
+                            if (markedReferenceUri) {
+                                if (path.dirname(doc.uri.fsPath) !== path.dirname(markedReferenceUri.fsPath))
+                                    continue;
+                            }
+                            else {
+                                const targetFilename = firstLine.substring('#check degree of inclusion '.length).trim();
+                                const currentDir = path.dirname(doc.uri.fsPath);
+                                const targetPath = path.join(currentDir, targetFilename);
+                                const relative = path.relative(targetPath, editor.document.uri.fsPath);
+                                if (relative !== '' && relative !== '.' && relative.toLowerCase() !== '' && relative.toLowerCase() !== '.')
+                                    continue;
+                            }
+                            if (await checkDocument(doc))
+                                return;
+                        }
+                    }
+                    const currentDir = path.dirname(editor.document.uri.fsPath);
+                    const masterPath = await synclistManager.findMasterFile(currentDir);
+                    if (masterPath) {
+                        const alreadyChecked = documents.some(d => d.uri.fsPath === masterPath);
+                        if (!alreadyChecked) {
+                            try {
+                                const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(masterPath));
+                                if (await checkDocument(doc))
+                                    return;
+                            }
+                            catch (e) {
+                                console.error('Error opening master file:', e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 0. Synclist Jump Logic
+        const synclists = synclistManager.parseSynclists(editor.document.getText());
+        const currentLine = editor.selection.active.line;
+        const currentBlock = synclists.find((b) => currentLine >= b.headerLine && currentLine <= b.endLine);
+        if (currentBlock) {
+            const docFirstLine = editor.document.lineAt(0).text.trim();
+            const isMaster = docFirstLine.startsWith('#check degree of inclusion ');
+            if (isMaster) {
+                // If in master, check if we have history to return to
+                const history = jumpHistory.get(synclist_1.SynclistManager.JUMP_HISTORY_KEY);
+                if (history && history.uri.toString() !== editor.document.uri.toString()) {
+                    // Jump back
+                    const doc = await vscode.workspace.openTextDocument(history.uri);
+                    const targetEditor = await vscode.window.showTextDocument(doc, history.viewColumn);
+                    const pos = new vscode.Position(history.line, 0);
+                    targetEditor.selection = new vscode.Selection(pos, pos);
+                    targetEditor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+                    // Clear history? "Toggle" usually implies keeping state or stack. 
+                    // Requirement says "again press ... can jump back". 
+                    // We can just keep it.
+                    return;
+                }
+            }
+            else {
+                // If in slave, jump to master
+                const dir = path.dirname(editor.document.uri.fsPath);
+                const masterPath = await synclistManager.findMasterFile(dir);
+                if (masterPath) {
+                    try {
+                        const doc = await vscode.workspace.openTextDocument(masterPath);
+                        // Found master. Find matching block.
+                        let targetLine = -1;
+                        // Parse master file to find matching block and content
+                        const masterBlocks = synclistManager.parseSynclists(doc.getText());
+                        const targetBlock = masterBlocks.find((b) => b.name === currentBlock.name);
+                        if (targetBlock) {
+                            // Default to header line
+                            targetLine = targetBlock.headerLine;
+                            // Try to find matching content line
+                            const currentLineText = editor.document.lineAt(currentLine).text;
+                            const currentItem = currentBlock.items.find((i) => i.text === currentLineText);
+                            if (currentItem && currentItem.isContent) {
+                                // It's a content line, find it in target block
+                                // Try exact match first
+                                let targetItem = targetBlock.items.find((i) => i.isContent && i.content === currentItem.content);
+                                // If not found, try trimmed match
+                                if (!targetItem && currentItem.content) {
+                                    const trimmedContent = currentItem.content.trim();
+                                    targetItem = targetBlock.items.find((i) => i.isContent && i.content && i.content.trim() === trimmedContent);
+                                }
+                                if (targetItem) {
+                                    // Use the line number directly from the item
+                                    targetLine = targetItem.line;
+                                }
+                            }
+                        }
+                        if (targetLine !== -1) {
+                            // Save current pos to history
+                            jumpHistory.set(synclist_1.SynclistManager.JUMP_HISTORY_KEY, {
+                                uri: editor.document.uri,
+                                line: currentLine,
+                                viewColumn: editor.viewColumn || vscode.ViewColumn.One
+                            });
+                            const targetEditor = await vscode.window.showTextDocument(doc);
+                            const pos = new vscode.Position(targetLine, 0);
+                            targetEditor.selection = new vscode.Selection(pos, pos);
+                            targetEditor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+                            return;
+                        }
+                    }
+                    catch (e) {
+                        console.error('Error opening master file:', e);
+                    }
+                }
+            }
+        }
         // 1. If we are in the source file (with #check degree of inclusion)
         const docFirstLine = editor.document.lineAt(0).text.trim();
         if (docFirstLine.startsWith('#check degree of inclusion ')) {
@@ -245,75 +428,29 @@ function activate(context) {
                 return;
             }
         }
-        // 2. If we are in reference.txt (or marked reference)
-        let hints = documentHintMap.get(editor.document.uri.toString());
-        if (!hints)
-            hints = documentRawHintMap.get(editor.document.uri.toString());
-        if (!hints)
-            return;
-        const lineIdx = editor.selection.active.line;
-        if (hints.has(lineIdx)) {
-            const hintText = hints.get(lineIdx);
-            if (hintText.startsWith('->include')) {
-                const match = hintText.match(/^->include\(\d+%\)\s*(.*?):(.*)$/);
-                if (match) {
-                    const listName = match[1];
-                    const content = match[2];
-                    // Find the source file that generated this hint
-                    const documents = vscode.workspace.textDocuments;
-                    for (const doc of documents) {
-                        if (doc.lineCount === 0)
-                            continue;
-                        const firstLine = doc.lineAt(0).text.trim();
-                        if (firstLine.startsWith('#check degree of inclusion ')) {
-                            // Logic update: if marked reference is active, check if doc is in same dir
-                            if (markedReferenceUri) {
-                                if (path.dirname(doc.uri.fsPath) !== path.dirname(markedReferenceUri.fsPath))
-                                    continue;
-                                // Found potential source in same dir
-                            }
-                            else {
-                                const targetFilename = firstLine.substring('#check degree of inclusion '.length).trim();
-                                const currentDir = path.dirname(doc.uri.fsPath);
-                                const targetPath = path.join(currentDir, targetFilename);
-                                const relative = path.relative(targetPath, editor.document.uri.fsPath);
-                                if (relative !== '' && relative !== '.' && relative.toLowerCase() !== '' && relative.toLowerCase() !== '.')
-                                    continue;
-                            }
-                            // Check content match
-                            const config = vscode.workspace.getConfiguration('fuzzyHighlight');
-                            const ignoredStrings = getIgnoredStrings();
-                            const clean = (s) => {
-                                let res = s;
-                                for (const ignored of ignoredStrings)
-                                    res = res.split(ignored).join('');
-                                return res.replace(/\s/g, '');
-                            };
-                            const targetClean = clean(content);
-                            for (let i = 0; i < doc.lineCount; i++) {
-                                const line = doc.lineAt(i);
-                                if (line.text.includes(HINT_MARKER) || line.text.trim().startsWith(INFO_PREFIX.trim()))
-                                    continue;
-                                const lineClean = clean(line.text);
-                                if (lineClean === targetClean) {
-                                    jumpHistory.set(doc.uri.toString(), {
-                                        uri: editor.document.uri,
-                                        line: lineIdx,
-                                        viewColumn: editor.viewColumn || vscode.ViewColumn.One
-                                    });
-                                    const sourceEditor = await vscode.window.showTextDocument(doc);
-                                    const pos = new vscode.Position(i, 0);
-                                    sourceEditor.selection = new vscode.Selection(pos, pos);
-                                    sourceEditor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // 3. (Fallback) If we are in reference.txt (or marked reference) and didn't find a hint above
+        // This block is now largely redundant if the logic above catches all hints, 
+        // but we keep it if there are other cases or if 'hints' map was not ready initially (though we checked it).
+        // Actually, the logic above checks the hint map. If we are here, either there is no hint, or the hint didn't match '->include'.
+        // So we can just leave the rest or return.
+        // Original Logic 2 was here. We can remove it or leave it as a safety net if there's other hint types.
+        // But the original logic only checked '->include'.
+        // So we can remove the duplication.
+        // However, we should check if there are other jump logic needed.
+        // The original code fell through to here.
+        // Let's remove the duplicated block to avoid confusion and double execution.
     }));
+    async function jumpToLine(doc, line) {
+        jumpHistory.set(doc.uri.toString(), {
+            uri: vscode.window.activeTextEditor.document.uri,
+            line: vscode.window.activeTextEditor.selection.active.line,
+            viewColumn: vscode.window.activeTextEditor.viewColumn || vscode.ViewColumn.One
+        });
+        const sourceEditor = await vscode.window.showTextDocument(doc);
+        const pos = new vscode.Position(line, 0);
+        sourceEditor.selection = new vscode.Selection(pos, pos);
+        sourceEditor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+    }
     const codeLensProvider = new HintCodeLensProvider();
     globalCodeLensProvider = codeLensProvider;
     context.subscriptions.push(vscode.languages.registerCodeLensProvider({ scheme: 'file' }, codeLensProvider));

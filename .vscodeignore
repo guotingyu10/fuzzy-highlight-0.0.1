@@ -8,3 +8,5 @@ tsconfig.json
 *.vsix
 **/*.ts
 !**/*.d.ts
+需求说明.txt
+test_seg.py
